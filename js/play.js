@@ -3,7 +3,7 @@ import { XRDabba, xrSupported, FACE_NAMES } from './xrar.js?v=18';
 import { Match, SHOTS, DELS, ZONES, timingWindows, classifyTap, smartField, randomField } from './rules.js?v=17';
 import { deliveryPos, deliveryTime, shotPos, addBall, addFielder, addShadow, addTrail, addFallingStumps, ZONE_ANGLE, ease } from './scene.js?v=17';
 import { line } from './commentary.js?v=17';
-import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=17';
+import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=18';
 import { initAudio, sfx, voice, setMuted, isMuted, ambience } from './sfx.js?v=17';
 
 const $ = s => document.querySelector(s);

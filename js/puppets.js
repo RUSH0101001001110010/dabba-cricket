@@ -52,7 +52,10 @@ export function puppetList(F, s) {
   // ===== Raju, the batsman =====
   {
     const st = mem.bat = mem.bat || {};
-    const home = P(F, -L + 0.022, -0.022, 0);
+    // real stance: at the popping crease, side-on, standing in front of his stumps so the bat is grounded on the stump line
+    // where the ball arrives; the body is half a step to the leg side (behind the bat), chest towards the off side
+    const chest = [F.fwd[1] * F.up[2] - F.fwd[2] * F.up[1], F.fwd[2] * F.up[0] - F.fwd[0] * F.up[2], F.fwd[0] * F.up[1] - F.fwd[1] * F.up[0]];
+    const home = add(P(F, -L + 0.027, 0, 0), mul(chest, -0.016));
     let pose = 'raju_stance', tiltT = Math.sin(now / 1300) * 0.02, syT = 1 + 0.012 * Math.sin(now / 600), lift = 0, bend = 0.0015 * Math.sin(now / 900);
     if (a && a.type === 'delivery') {
       const u = (now - a.t0) / a.D;
