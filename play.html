@@ -75,7 +75,7 @@ button:disabled{opacity:.45}
 .card{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--mar);color:var(--ink);border:3px solid var(--ink);border-radius:14px;padding:12px 18px;text-align:center;box-shadow:4px 4px 0 var(--ink);min-width:220px;max-width:86vw;animation:slam .3s ease-out}
 .card small{display:block;font:10px Bungee;opacity:.75}.card .skip{margin-top:6px;font:11px Baloo}
 #condTxt{font:17px Bungee;margin:4px 0}#condEff{margin:2px 0;max-width:320px;font-size:14px}
-#tossTxt{font:16px Bungee}.coin{font-size:40px;animation:flip .25s linear infinite}
+#tossTxt{font:16px Bungee;line-height:1.35}#tossTxt small{font-size:11px;opacity:.8}.coin{font-size:44px;display:inline-block;cursor:pointer}.coin.spin{animation:flip .18s linear infinite}#tossBtns{margin-top:10px;gap:8px;justify-content:center;display:flex}
 @keyframes flip{0%{transform:rotateY(0)}100%{transform:rotateY(360deg)}}
 @keyframes slam{0%{transform:translate(-50%,-50%) scale(1.2);opacity:0}100%{transform:translate(-50%,-50%) scale(1);opacity:1}}
 #vs{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:3vw;background:#14121088}
@@ -109,9 +109,9 @@ button:disabled{opacity:.45}
   <div id="hint" hidden></div>
 
   <!-- toss / start -->
-  <div id="toss" class="card" hidden><div class="coin" id="coin">🪙</div><div id="tossTxt">TOSS…</div></div>
+  <div id="toss" class="card" hidden><div class="coin" id="coin">🪙</div><div id="tossTxt">TOSS…</div><div class="row" id="tossBtns"></div></div>
   <!-- conditions -->
-  <div id="conds" class="card" hidden><small>TODAY'S PITCH</small><div id="condTxt"></div><p id="condEff"></p><small class="skip">tap to continue</small></div>
+  <div id="conds" class="card" hidden><small>TODAY'S PITCH</small><div id="condTxt"></div><p id="condEff"></p><small class="skip">tap to start the match</small></div>
   <!-- field setter -->
   <div id="field" class="panel" hidden><h2 id="fieldTitle">BOWLER: SET YOUR FIELD</h2><div style="font-size:13px">Batsman, look away! Tap <span id="fieldN">3</span> places.</div><div class="ground"><div class="strip"></div></div><div class="row"><button id="fieldAuto" class="alt small">RANDOM</button><button id="fieldOk" disabled>DONE</button></div></div>
   <!-- roll / read -->
@@ -151,11 +151,11 @@ button:disabled{opacity:.45}
       <label><input type="checkbox" id="easy" style="width:auto"> Easy timing</label>
       <p class="row" style="margin-top:12px"><button id="startAR">START AR</button><button id="startNoAR" class="alt">PLAY WITHOUT AR</button></p>
       <p id="homeMsg"></p>
-      <p style="font-size:13px">Print the cubes first: <a href="index.html">home page</a> · version 1.5</p>
+      <p style="font-size:13px">Print the cubes first: <a href="index.html">home page</a> · version 1.8</p>
     </div>
   </div>
 </div>
 <script>window.onerror = (m) => { window.__err = String(m); const e = document.getElementById('homeMsg'); if (e) e.textContent = 'Error: ' + m; };</script>
-<script type="module" src="js/play.js?v=15"></script>
+<script type="module" src="js/play.js?v=18"></script>
 </body>
 </html>
