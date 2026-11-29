@@ -1,10 +1,12 @@
 // Dabba Cricket: WebXR (ARCore) version. ARCore tracks the room; we read the cubes from the
 // camera image, convert them into room (world) coordinates, and pin the pitch there.
 // After the lock, face reading stops: the pitch stays fixed in the room even if the cubes leave view.
-import { topFromCube, CubeReader } from './cubepose.js?v=15';
-import { geometry, PITCH } from './arpitch.js?v=15';
+import { topFromCube, CubeReader } from './cubepose.js?v=17';
+import { geometry, PITCH } from './arpitch.js?v=17';
 
 export const FACE_NAMES = ['DRIVE', 'PULL', 'CUT', 'LOFT', 'SWEEP', 'BLOCK', 'YORKER', 'BOUNCER', 'SPIN', 'SLOWER', 'WIDE', 'GOOD LENGTH'];
+import { writer as mkWriter } from './chars3d.js?v=18';
+import { makeTexCharRenderer } from './charsTex.js?v=3';
 const S = 0.062, MARKER = S * 0.30, STAMP_OFF = 0.27 * S, PROC_LONG = 1280, MIN_SCORE = 0.6;
 const NETF = [[[1,0,0],[0,0,1],[0,1,0]],[[1,0,0],[0,-1,0],[0,0,1]],[[0,0,1],[0,-1,0],[-1,0,0]],[[0,0,-1],[0,-1,0],[1,0,0]],[[1,0,0],[0,0,-1],[0,-1,0]],[[1,0,0],[0,1,0],[0,0,-1]]];
 const add = (a, b) => a.map((v, i) => v + b[i]), sub = (a, b) => a.map((v, i) => v - b[i]), mul = (a, k) => a.map(v => v * k);
@@ -29,7 +31,7 @@ export class XRDabba {
     this.cubes = { bat: null, bowl: null };                             // world positions (smoothed) + history
     this.tableY = null; this.frameNo = 0; this.busy = false; this.pending = null;
     this.stats = { ms: 0, fps: 0, cam: 0 }; this.scene = null; this.paused = false;
-    this.worker = new Worker(new URL('./detect-worker.js?v=15', import.meta.url), { type: 'module' });
+    this.worker = new Worker(new URL('./detect-worker.js?v=17', import.meta.url), { type: 'module' });
     this.worker.onmessage = e => this.onDetect(e.data);
   }
   on(fn) { this.listeners.push(fn); }
@@ -144,14 +146,18 @@ export class XRDabba {
         const vp = layer.getViewport(v); gl.viewport(vp.x, vp.y, vp.width, vp.height);
         this.drawMesh(v.projectionMatrix, v.transform.inverse.matrix);
         this.drawSprites(v.projectionMatrix, v.transform.inverse.matrix);
+        if (this.afterDraw) { try { this.afterDraw(gl, v, layer, vp); } catch (e) { this.afterDraw = null; this.emit({ type: 'error', message: '3D cast: ' + e.message }); } }
       }
     }
     this.emit({ type: 'frame', mode: this.mode, locked: this.locked, stats: this.stats });
   }
 
   // ---------- detection results ----------
-  onDetect({ markers, ms }) {
+  onDetect({ markers, ms, sharp }) {
     this.busy = false; const P = this.pending; if (!P) return;
+    this.sharpMax = Math.max((this.sharpMax || 0) * 0.995, sharp || 0);
+    const ds = markers.map(m => Math.hypot(...m.t)).sort((a, b) => a - b), dist = ds.length ? ds[ds.length >> 1] : 0;   // camera-to-stamp distance (m)
+    const focus = { dist, sharp: this.sharpMax ? (sharp || 0) / this.sharpMax : null };
     this.stats.ms = this.stats.ms * 0.8 + ms * 0.2;
     // world up (local space is gravity aligned: +Y up) expressed in OpenCV camera coords
     const upView = xfDirT(P.M, [0, 1, 0]), upCv = [upView[0], -upView[1], -upView[2]];
@@ -162,7 +168,7 @@ export class XRDabba {
       const vb = this.readers.bat.push(topFromCube(bat, 0, upCv), bat, MIN_SCORE);
       const vw = this.readers.bowl.push(topFromCube(bowl, 6, upCv), bowl, MIN_SCORE);
       this.previewPitch = this.pitchFrame();
-      this.emit({ type: 'read', bat: vb, bowl: vw, markers: markers.length });
+      this.emit({ type: 'read', bat: vb, bowl: vw, markers: markers.length, ...focus });
       if (vb.settled && vw.settled && this.cubes.bat && this.cubes.bowl) this.lock(vb.top, vw.top);
     } else if (this.mode === 'waitRoll') {
       // a roll: a cube's position in the ROOM moved (camera movement doesn't change room positions)
@@ -237,9 +243,11 @@ export class XRDabba {
       quad([add(a, mul(F.fwd, -sw)), add(a, mul(F.fwd, sw)), add(b, mul(F.fwd, sw)), add(b, mul(F.fwd, -sw))], [0.97, 0.77, 0.12, 1]);
     }
     this.sprites = []; const sprite = (name, base, h, o = {}) => this.sprites.push({ name, base, h, ...o });
-    if (this.pitch && this.scene) { try { this.scene(F, { tri, quad, v, sprite }); } catch (e) { this.emit({ type: 'error', message: 'scene: ' + e.message }); } }
+    if (!this.charW) this.charW = mkWriter(); this.charW.reset(); const chars = this.charW; this.texChars = []; const texChars = this.texChars;
+    if (this.pitch && this.scene) { try { this.scene(F, { tri, quad, v, sprite, chars, texChars }); } catch (e) { this.emit({ type: 'error', message: 'scene: ' + e.message }); } }
     const gl = this.gl; gl.bindBuffer(gl.ARRAY_BUFFER, this.meshBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
     this.meshCount = v.length / 7;
+    this.charCount = this.charW.count; if (this.charCount) { const gl = this.gl; if (!this.charBuf) this.charBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.charBuf); gl.bufferData(gl.ARRAY_BUFFER, this.charW.data, gl.DYNAMIC_DRAW); }
     // sprite cards: upright, turned around the pitch's up axis to face the camera; tilt = puppet rocking about its feet
     this.spriteQuads = [];
     const cam = this.camPos || add(F.mid, mul(F.fwd, -0.5));
@@ -248,11 +256,16 @@ export class XRDabba {
       let to = cam.map((c, i) => c - s.base[i]); const d = to[0] * F.up[0] + to[1] * F.up[1] + to[2] * F.up[2]; to = to.map((c, i) => c - F.up[i] * d);
       let r = [F.up[1] * to[2] - F.up[2] * to[1], F.up[2] * to[0] - F.up[0] * to[2], F.up[0] * to[1] - F.up[1] * to[0]];
       const n = Math.hypot(...r); r = n < 1e-6 ? F.side : r.map(c => c / n);
-      const w = s.h * T.aspect, ct = Math.cos(s.tilt || 0), st = Math.sin(s.tilt || 0);
-      const at = (x, y) => add(s.base, add(mul(r, x * ct - y * st), mul(F.up, x * st + y * ct)));
-      const u0 = s.flip ? 1 : 0, u1 = s.flip ? 0 : 1;
-      const q = [[at(-w / 2, 0), u0, 1], [at(w / 2, 0), u1, 1], [at(w / 2, s.h), u1, 0], [at(-w / 2, s.h), u0, 0]];
-      const f = []; for (const k of [0, 1, 2, 0, 2, 3]) f.push(...q[k][0], q[k][1], q[k][2]);
+      // card: width scaled by sx (paper flip), height by sy (squash/stretch), top bent sideways by `bend` (paper flex), rocked by tilt
+      const sx = s.sx ?? 1, sy = s.sy ?? 1, w = s.h * T.aspect * sx * (2 - sy), hh = s.h * sy, bend = s.bend || 0;
+      const ct = Math.cos(s.tilt || 0), st = Math.sin(s.tilt || 0);
+      const at = (x, y) => { x += bend * (y / hh) * (y / hh); return add(s.base, add(mul(r, x * ct - y * st), mul(F.up, x * st + y * ct))); };
+      const u0 = s.flip ? 1 : 0, u1 = s.flip ? 0 : 1, N = 4, f = [];
+      for (let j = 0; j < N; j++) {
+        const y0 = hh * j / N, y1 = hh * (j + 1) / N, v0 = 1 - j / N, v1 = 1 - (j + 1) / N;
+        const q = [[at(-w / 2, y0), u0, v0], [at(w / 2, y0), u1, v0], [at(w / 2, y1), u1, v1], [at(-w / 2, y1), u0, v1]];
+        for (const k of [0, 1, 2, 0, 2, 3]) f.push(...q[k][0], q[k][1], q[k][2]);
+      }
       this.spriteQuads.push({ T, f, a: s.alpha ?? 1 });
     }
   }
@@ -268,7 +281,7 @@ export class XRDabba {
     for (const s of this.spriteQuads) {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(s.f), gl.DYNAMIC_DRAW);
       gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 20, 0); gl.vertexAttribPointer(lt, 2, gl.FLOAT, false, 20, 12);
-      gl.bindTexture(gl.TEXTURE_2D, s.T.t); gl.uniform1f(la, s.a); gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.bindTexture(gl.TEXTURE_2D, s.T.t); gl.uniform1f(la, s.a); gl.drawArrays(gl.TRIANGLES, 0, s.f.length / 5);
     }
     gl.disableVertexAttribArray(lp); gl.disableVertexAttribArray(lt);
   }
@@ -281,6 +294,17 @@ export class XRDabba {
     gl.enableVertexAttribArray(lc); gl.vertexAttribPointer(lc, 4, gl.FLOAT, false, 28, 12);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.CULL_FACE); gl.enable(gl.DEPTH_TEST);
     gl.drawArrays(gl.TRIANGLES, 0, this.meshCount);
+    if (this.charCount) {           // 3D characters: back-face culling makes the inflated, reversed shell read as a dark outline
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.charBuf);
+      gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(lc, 4, gl.FLOAT, false, 28, 12);
+      gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.drawArrays(gl.TRIANGLES, 0, this.charCount); gl.disable(gl.CULL_FACE);
+    }
+    if (this.texChars && this.texChars.length) {     // measured, painted 3D characters (GPU-posed)
+      gl.disableVertexAttribArray(lp); gl.disableVertexAttribArray(lc);
+      if (!this.texDraw) this.texDraw = makeTexCharRenderer(gl);
+      this.texDraw(Pm, Vm, this.texChars, this.lightDir || [0.35, 0.85, 0.4]);
+      gl.useProgram(p); gl.enableVertexAttribArray(lp); gl.enableVertexAttribArray(lc);
+    }
     gl.disableVertexAttribArray(lp); gl.disableVertexAttribArray(lc);
   }
 }

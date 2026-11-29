@@ -20,5 +20,9 @@ self.onmessage = (e) => {
     const p = pose(m.corners, D.size, f, pcx, pcy);
     return { id: m.id, corners: m.corners, area: m.area, R: p ? p.R : null, normal: p ? p.normal : [0, 0, -1], t: p ? p.t : [0, 0, 1] };
   }).filter(m => m.R);
-  self.postMessage({ id: D.id, markers, ms: performance.now() - t0, w, h });
+  // sharpness: variance of a Laplacian on a sparse grid (low = blurry picture, e.g. cubes closer than the fixed focus)
+  let sum = 0, sq = 0, n = 0;
+  for (let y = 4; y < h - 4; y += 6) for (let x = 4; x < w - 4; x += 6) { const i = y * w + x, l = 4 * g[i] - g[i - 2] - g[i + 2] - g[i - 2 * w] - g[i + 2 * w]; sum += l; sq += l * l; n++; }
+  const sharp = n ? sq / n - (sum / n) ** 2 : 0;
+  self.postMessage({ id: D.id, markers, ms: performance.now() - t0, w, h, sharp });
 };

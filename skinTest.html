@@ -1,0 +1,26 @@
+<!DOCTYPE html><html><body style="margin:0;background:#FAF4E6"><canvas id="c" width="1376" height="768"></canvas>
+<script type="module">
+import { loadSkinChar, skinMatrices, makeSkinRenderer } from './js/charsSkin.js?v=1';
+const c = document.getElementById('c'), gl = c.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true }), draw = makeSkinRenderer(gl);
+const ortho = (l, r, b, t, n, f) => new Float32Array([2 / (r - l), 0, 0, 0, 0, 2 / (t - b), 0, 0, 0, 0, -2 / (f - n), 0, -(r + l) / (r - l), -(t + b) / (t - b), -(f + n) / (f - n), 1]);
+const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], norm = a => { const l = Math.hypot(...a); return a.map(v => v / l); };
+function lookAt(e, t, u) { const z = norm(sub(e, t)), x = norm(cross(u, z)), y = cross(z, x); return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]); }
+const POSE_TEST = { armR: [-1.1, 0, -0.3], foreR: [-1.2, 0, 0], armL: [0.4, 0, 0.9], foreL: [-0.6, 0, 0], thighR: [-0.9, 0, 0], shinR: [1.2, 0, 0], thighL: [0.3, 0, 0], head: [0.2, 0.4, 0], chest: [0, 0.3, 0] };
+const SHEET = {
+  base: { armL: [0, 0, -0.17], armR: [0, 0, 0.17] },
+  bunty: { armL: [0, 0, -0.22], armR: [0, 0, 0.22] }, chacha: { armL: [0, 0, -0.24], armR: [0, 0, 0.24] },
+  meera: { armL: [-0.45, 0, -0.3], foreL: [-1.45, -0.75, 0], armR: [-0.45, 0, 0.3], foreR: [-1.45, 0.75, 0] },
+  dadi: { armL: [0, 0, -0.4], armR: [-0.2, 0, -0.2], foreR: [-0.3, 0, -2.2] },
+};
+window.turn = async (name, mode) => {
+  const ch = await loadSkinChar(`models3/${name}.json?${Date.now()}`);
+  const pose = mode === 'pose' ? POSE_TEST : mode === 'sheet' ? (SHEET[name] || SHEET.base) : {}, mats = skinMatrices(ch, pose, { origin: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], fwd: [0, 0, 1], scale: 1 });
+  gl.clearColor(0.98, 0.957, 0.902, 1); gl.viewport(0, 0, 1376, 768); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  [0, -0.55, -Math.PI / 2, Math.PI].forEach((yaw, i) => {
+    gl.viewport(i * 344, 0, 344, 768); const e = [Math.sin(yaw) * 4, 0.55, Math.cos(yaw) * 4], hgt = 1.12, asp = 344 / 768;
+    draw(ortho(-hgt * asp / 2, hgt * asp / 2, -0.6, hgt - 0.6, 0.1, 10), lookAt(e, [0, 0.55, 0], [0, 1, 0]), [{ ch, mats, clay: true, light: [0.4, 0.75, 0.55] }]);
+  });
+  return [ch.tris, c.toDataURL('image/png')];
+};
+window.ok = true;
+</script></body></html>

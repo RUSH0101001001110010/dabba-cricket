@@ -1,10 +1,10 @@
 // Dabba Cricket: game controller (match flow, UI, AR scene, timing tap, sound + effects)
-import { XRDabba, xrSupported, FACE_NAMES } from './xrar.js?v=15';
-import { Match, SHOTS, DELS, ZONES, timingWindows, classifyTap, smartField } from './rules.js?v=15';
-import { deliveryPos, deliveryTime, shotPos, addBall, addFielder, addShadow, addTrail, addFallingStumps, ZONE_ANGLE, ease } from './scene.js?v=15';
-import { line } from './commentary.js?v=15';
-import { puppetList, puppetUrls, PUPPET_NAMES } from './puppets.js?v=15';
-import { initAudio, sfx, voice, setMuted, isMuted, ambience } from './sfx.js?v=15';
+import { XRDabba, xrSupported, FACE_NAMES } from './xrar.js?v=18';
+import { Match, SHOTS, DELS, ZONES, timingWindows, classifyTap, smartField, randomField } from './rules.js?v=17';
+import { deliveryPos, deliveryTime, shotPos, addBall, addFielder, addShadow, addTrail, addFallingStumps, ZONE_ANGLE, ease } from './scene.js?v=17';
+import { line } from './commentary.js?v=17';
+import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=17';
+import { initAudio, sfx, voice, setMuted, isMuted, ambience } from './sfx.js?v=17';
 
 const $ = s => document.querySelector(s);
 const show = (sel, on = true) => { for (const s of sel.split(',')) $(s.trim()).hidden = !on; };
@@ -12,6 +12,9 @@ const hideAll = () => show('#toss,#conds,#field,#rollPanel,#faces,#chips,#tapzon
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const opts = { mode: 'vs', lang: 'ro', easy: false };
 let match = null, ar = null, faces = null, anim = null, showField = false, view2d = false, phase = 'home', autoTimer = null, dadiAt = 0;
+// the approved three.js characters replace the paper puppets once three.js has loaded (puppets stay as the fallback)
+let cast = null, castList = null, castF = null;
+import('./chars3js.js?v=1').then(m => { cast = new m.Cast(); }).catch(e => console.warn('3D characters unavailable, using paper puppets', e));
 const pupImg = {}; for (const [n, u] of Object.entries(puppetUrls())) { const i = new Image(); i.src = u; pupImg[n] = i; }
 const pstate = () => ({ now: performance.now(), anim, field: match && match.inn ? [...match.inn.field] : [], fielders: !!match && match.inn && (showField || (match.mode !== 'vs' && phase !== 'field')), dadiAt });
 // ---------- Gully Challenge: best score (kept on this phone) ----------
@@ -49,10 +52,16 @@ function wireAR() {
     }
     const ps = pstate();
     if (ps.fielders && !ar.tex.meera) for (const z of match.inn.field) addFielder(b, F, z);   // plain fielders until the cut-outs load
-    for (const p of puppetList(F, ps)) b.sprite(p.name, p.base, p.h, p);
+    castList = puppetList(F, ps); castF = F;
+    for (const p of castList) { addPuppetShadow(b, F, p); if (!cast) b.sprite(p.name, p.base, p.h, p); }
+  };
+  ar.afterDraw = (gl, v, layer, vp) => {
+    if (!cast || !castList) return;
+    try { cast.update(castF, castList, performance.now(), ar.camPos || castF.mid); cast.renderXR(gl, v, layer, vp); }
+    catch (e) { console.warn('3D characters failed in AR, back to paper puppets', e); cast = null; gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer); }
   };
   ar.on(e => {
-    if (e.type === 'read' && phase === 'roll') { chip('#cBat', e.bat); chip('#cBowl', e.bowl); $('#hint').hidden = e.markers > 0; }
+    if (e.type === 'read' && phase === 'roll') { chip('#cBat', e.bat); chip('#cBowl', e.bowl); $('#hint').hidden = e.markers > 0; focusCoach(e); }
     else if (e.type === 'locked' && phase === 'roll') onLocked(e.locked.bat, e.locked.bowl - 6);
     else if (e.type === 'waiting' && phase === 'roll') { setChipText('#cBat', e.rolled.bat ? 'ROLLED ✓' : 'ROLL…'); setChipText('#cBowl', e.rolled.bowl ? 'ROLLED ✓' : 'ROLL…'); }
     else if (e.type === 'ended') goHome();
@@ -76,7 +85,39 @@ function say(key, append = false) {
 }
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 // a card that waits for a tap or a timeout, whichever comes first
-function tapOrWait(el, ms) { return new Promise(res => { let done = false; const fin = () => { if (done) return; done = true; el.removeEventListener('pointerdown', fin); res(); }; el.addEventListener('pointerdown', fin); setTimeout(fin, ms); }); }
+// ---------- the toss: the second player calls, the first taps to flip, the winner chooses ----------
+function doToss(names) {
+  return new Promise(res => {
+    const btns = $('#tossBtns'), coin = $('#coin');
+    const set = (html, buttons) => { $('#tossTxt').innerHTML = html; btns.innerHTML = ''; buttons.forEach(([label, fn, cls]) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = e => { e.stopPropagation(); sfx.pop(); fn(); }; btns.appendChild(b); }); };
+    phase = 'toss'; coin.hidden = false; coin.textContent = '🪙'; coin.classList.remove('spin'); show('#toss');
+    set(`TOSS TIME!<br><small>${escapeHtml(names[1].toUpperCase())}, CALL IT</small>`, [['HEADS', () => flipCoin('H')], ['TAILS', () => flipCoin('T'), 'blue']]);
+    function flipCoin(call) {
+      set(`${escapeHtml(names[1].toUpperCase())} CALLED ${call === 'H' ? 'HEADS' : 'TAILS'}<br><small>${escapeHtml(names[0].toUpperCase())}, TAP TO TOSS THE COIN</small>`, [['TOSS!', go]]);
+      const tapCoin = () => go(); coin.addEventListener('pointerdown', tapCoin, { once: true });
+      async function go() {
+        coin.removeEventListener('pointerdown', tapCoin); btns.innerHTML = ''; $('#tossTxt').innerHTML = 'IN THE AIR…';
+        coin.classList.add('spin'); sfx.whoosh(); sfx.drumroll(1.0); await wait(1300); coin.classList.remove('spin');
+        const side = Math.random() < 0.5 ? 'H' : 'T', win = side === call ? 1 : 0; coin.textContent = side === 'H' ? '👑' : '🏏'; sfx.slam();
+        set(`${side === 'H' ? 'HEADS' : 'TAILS'}!<br>${escapeHtml(names[win].toUpperCase())} WINS THE TOSS<br><small>WHAT WILL YOU DO?</small>`,
+          [['BAT FIRST', () => res(win)], ['BOWL FIRST', () => res(1 - win), 'blue']]);
+      }
+    }
+  });
+}
+// ---------- camera focus coaching: in AR mode Chrome keeps the camera on fixed focus, so guide the distance ----------
+let noSee = 0, lastCoach = 0;
+function focusCoach(e) {
+  const now = performance.now(); if (now - lastCoach < 400) return; lastCoach = now;
+  const el = $('#rollSub'); let msg = 'Point the phone at both cubes.', bad = false;
+  if (e.markers === 0) { noSee = noSee || now; if (now - noSee > 1500) { bad = true; msg = e.sharp != null && e.sharp < 0.5 ? 'Picture looks blurry: move the phone back to about 35 cm and hold still.' : 'Can\'t see the dabbas: hold the phone 30–50 cm away, cubes fully in view, good light.'; } }
+  else { noSee = 0; if (e.dist) { const cm = Math.round(e.dist * 100);
+    if (e.dist < 0.22) { bad = true; msg = `Too close (${cm} cm): the AR camera can't focus this near. Move back to about 35 cm.`; }
+    else if (e.dist > 0.8) { bad = true; msg = `Too far (${cm} cm): come a little closer.`; }
+    else msg = `Distance ${cm} cm ✓ hold steady…`; } }
+  el.textContent = msg; el.style.color = bad ? '#b3261e' : '';
+}
+function tapOrWait(el, ms) { return new Promise(res => { let done = false; const fin = () => { if (done) return; done = true; el.removeEventListener('pointerdown', fin); res(); }; el.addEventListener('pointerdown', fin); if (Number.isFinite(ms)) setTimeout(fin, ms); }); }
 
 // ---------- match start ----------
 async function startGame() {
@@ -91,18 +132,17 @@ async function startGame() {
   if (opts.mode === 'challenge') {
     $('#lvlSmall').textContent = 'SOLO · ONE WICKET'; $('#lvlTxt').textContent = 'GULLY CHALLENGE';
     $('#lvlEff').textContent = (ch.best.runs ? `Your best: ${ch.best.runs}. ` : '') + 'Roll both dabbas every ball: one is your shot, the other is the computer\'s ball. Every over gets harder, and the computer captain moves fielders to where you score.';
-    show('#lvl'); sfx.drumroll(0.8); await tapOrWait($('#lvl'), 5000); show('#lvl', false);
+    $('#lvl .skip').textContent = 'tap to start'; show('#lvl'); sfx.drumroll(0.8); await tapOrWait($('#lvl'), Infinity); show('#lvl', false); $('#lvl .skip').textContent = 'tap to continue';
   }
   if (opts.mode === 'vs') {
-    $('#tossTxt').textContent = 'TOSS…'; $('#coin').hidden = false; show('#toss'); sfx.drumroll(1.1); await wait(1200);
-    bat = Math.random() < 0.5 ? 0 : 1; $('#coin').hidden = true; $('#tossTxt').innerHTML = `${escapeHtml(names[bat].toUpperCase())} WINS THE TOSS<br>· BATTING FIRST ·`; sfx.slam(); await tapOrWait($('#toss'), 1600); show('#toss', false);
+    bat = await doToss(names); show('#toss', false);
   }
   match.toss(bat);
   const c = match.cond, eff = { Dusty: 'The ball will turn. Spin and slower balls are harder to time.', Green: 'Help for the fast bowlers. Pace balls are harder to time.', Flat: 'A batting track. Easier timing on every ball.' }[c.pitch];
   $('#condTxt').textContent = `${PITCH_NAME[c.pitch]} · ${c.light === 'Floodlights' ? 'DAY-NIGHT' : 'DAY MATCH'}`;
   $('#condEff').textContent = eff + (c.light === 'Floodlights' ? ' Under the lights, perfect timing is a bit harder.' : '');
   phase = 'conds'; show('#conds'); sfx.slam(); say('CONDITIONS_' + c.pitch.toUpperCase());
-  await tapOrWait($('#conds'), 2600); show('#conds', false);
+  await tapOrWait($('#conds'), Infinity); show('#conds', false);
   say('MATCH_START'); beginOver();
 }
 
@@ -127,7 +167,7 @@ const lvlScale = () => isCh() ? Math.max(0.55, Math.pow(0.92, match.over)) : 1;
 let chosen = new Set();
 function buildField() {
   const g = $('#field .ground'); g.querySelectorAll('.z').forEach(n => n.remove()); chosen = new Set();
-  $('#fieldN').textContent = match.fielders; $('#fieldOk').disabled = true;
+  $('#fieldN').textContent = match.fielders; $('#fieldOk').disabled = true; $('#fieldAuto').textContent = 'RANDOM';
   for (const z of ZONES) {
     const da = { 'Long-on': 30, 'Long-off': -30 }[z] ?? ZONE_ANGLE[z], a = da * Math.PI / 180, r = 40, x = 50 + Math.sin(a) * r, y = 62 - Math.cos(a) * r;
     const b = document.createElement('button'); b.className = 'z'; b.textContent = z; b.style.left = x + '%'; b.style.top = y + '%';
@@ -136,7 +176,11 @@ function buildField() {
     g.appendChild(b);
   }
 }
-$('#fieldAuto').onclick = () => { match.autoField(); say('FIELD_SET'); beginBall(); };
+$('#fieldAuto').onclick = () => {           // RANDOM only fills in a field; the bowler can change it, shuffle again, or tap DONE
+  sfx.pop(); chosen = new Set(randomField(match.fielders));
+  $('#field .ground').querySelectorAll('.z').forEach(b => b.classList.toggle('on', chosen.has(b.textContent)));
+  $('#fieldOk').disabled = chosen.size !== match.fielders; $('#fieldAuto').textContent = 'SHUFFLE';
+};
 $('#fieldOk').onclick = () => { match.setField(chosen); say('FIELD_SET'); beginBall(); };
 
 // ---------- roll + read ----------
@@ -182,7 +226,7 @@ function startDelivery() {
   const del = DELS[faces.bowl], shot = SHOTS[faces.bat];
   const D = deliveryTime(del) * 1000 * (0.8 + Math.random() * 0.45);          // every ball a different speed
   const t0 = performance.now() + 400 + Math.random() * 900;                     // the run-up isn't always the same length
-  anim = { type: 'delivery', del, D, t0, runStart: performance.now(), arrive: t0 + D, tapped: null, done: false, bounced: false };
+  anim = { type: 'delivery', del, shot, D, t0, runStart: performance.now(), arrive: t0 + D, tapped: null, done: false, bounced: false };
   anim.win = timingWindows(del, match.cond, opts.easy, shot); const k = lvlScale(); anim.win.perfect *= k; anim.win.good *= k;
   anim.target = 55 + Math.random() * 35;                                        // the bat sits somewhere different on the bar each ball
   const bat = $('#meter .bat') || Object.assign(document.createElement('div'), { className: 'bat' }); bat.style.left = anim.target + '%'; $('#meter').appendChild(bat);
@@ -315,7 +359,7 @@ async function replay() {
   const L = ch.lastBall; if (!L) return;
   phase = 'replay'; hideAll(); show('#replayTag'); showField = true; if (ar) ar.hideBatStumps = false;
   const D = L.D * 1.6, t0 = performance.now() + 900; dadiAt = 0;
-  anim = { type: 'delivery', del: L.del, D, t0, runStart: performance.now(), arrive: t0 + D, done: true }; setTimeout(() => sfx.whoosh(), 900);
+  anim = { type: 'delivery', del: L.del, shot: L.r.shot, D, t0, runStart: performance.now(), arrive: t0 + D, done: true, tapAt: t0 + D - 60 }; setTimeout(() => sfx.whoosh(), 900);
   await wait(900 + D);
   const r = L.r; anim = { type: 'shot', r, t0: performance.now(), D: 1800, slow: false };
   if (r.how === 'bowled' || r.how === 'lbw') { if (ar) ar.hideBatStumps = true; sfx.stumps(); } else if (r.how === 'window') sfx.glass(); else sfx.bat(false);
@@ -384,10 +428,16 @@ function draw2d() {
   const ps = pstate();
   if (ps.fielders) for (const z of match.inn.field) { const a = ZONE_ANGLE[z] * Math.PI / 180, [x, y] = pr([-L + 0.03 + Math.cos(a) * 0.26, Math.sin(a) * 0.26, 0]);
     g.fillStyle = '#0004'; g.beginPath(); g.ellipse(x, y, 12, 4, 0, 0, 7); g.fill(); g.fillStyle = '#fff'; g.font = '11px Baloo'; g.textAlign = 'center'; g.fillText(z, x, y + 15); g.textAlign = 'left'; }
-  for (const p of puppetList(F2, ps).sort((m, n) => m.base[0] < n.base[0] ? 1 : -1)) {   // far end first
+  if (cast) {                                                    // 3D characters: soft shadows here, bodies from three.js
+    const list = puppetList(F2, ps);
+    for (const p of list) { const [gx, gy] = pr(p.ground), wp = p.h * sc * 0.55, al = 0.28 * (1 - Math.min(0.6, (p.lift || 0) / 0.025)); g.fillStyle = `rgba(0,0,0,${al})`; g.beginPath(); g.ellipse(gx, gy, wp * 0.5, wp * 0.16, 0, 0, 7); g.fill(); }
+    try { cast.update(F2, list, now, [-2, 0, 2]); g.drawImage(cast.render2d(W, H, dpr, sc, cx, cy), 0, 0, W, H); }
+    catch (e) { console.warn('3D characters failed, back to paper puppets', e); cast = null; }
+  } else for (const p of puppetList(F2, ps).sort((m, n) => m.base[0] < n.base[0] ? 1 : -1)) {   // far end first
     const im = pupImg[p.name]; if (!im || !im.complete || !im.naturalWidth) continue;
-    const [x, y] = pr(p.base), hp = p.h * sc * 1.3, wp = hp * im.naturalWidth / im.naturalHeight;
-    g.save(); g.translate(x, y); g.rotate(-(p.tilt || 0)); if (p.flip) g.scale(-1, 1); g.drawImage(im, -wp / 2, -hp, wp, hp); g.restore();
+    const [gx, gy] = pr(p.ground), [x, y] = pr(p.base), hp = p.h * sc * 1.3, wp = hp * im.naturalWidth / im.naturalHeight, sy = p.sy ?? 1;
+    const al = 0.28 * (1 - Math.min(0.6, (p.lift || 0) / 0.025)); g.fillStyle = `rgba(0,0,0,${al})`; g.beginPath(); g.ellipse(gx, gy, wp * 0.4, wp * 0.12, 0, 0, 7); g.fill();
+    g.save(); g.translate(x, y); g.rotate(-(p.tilt || 0)); g.transform(1, 0, -(p.bend || 0) / p.h, 1, 0, 0); g.scale((p.sx ?? 1) * (2 - sy) * (p.flip ? -1 : 1), sy); g.drawImage(im, -wp / 2, -hp, wp, hp); g.restore();
   }
   let p = null, trail = [];
   if (anim && anim.type === 'delivery' && now >= anim.t0) p = deliveryPos(F2, anim.del, ease(anim.del, (now - anim.t0) / anim.D));

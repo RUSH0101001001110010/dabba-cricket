@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Dabba Cricket · 3D characters</title>
+<style>
+@font-face{font-family:Bungee;src:url(fonts/Bungee-Regular.ttf)}
+html,body{margin:0;height:100%;background:#FAF4E6;color:#2B2B2B;font-family:Bungee,sans-serif;overflow:hidden;touch-action:none}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#top{position:absolute;top:10px;left:0;right:0;text-align:center;font-size:15px}
+#top small{display:block;font:12px sans-serif;opacity:.7;margin-top:2px}
+#bar{position:absolute;bottom:12px;left:0;right:0;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;padding:0 8px}
+#bar button{font:12px Bungee;padding:8px 10px;border:3px solid #2B2B2B;border-radius:10px;background:#fff}
+#bar button.on{background:#F7C51E}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="top">DABBA CRICKET · 3D CHARACTERS<small id="who"></small></div>
+<div id="bar"></div>
+<script type="module">
+import { XRDabba } from './js/xrar.js?v=19';
+import { loadTexChar, boneMatrices, makeTexCharRenderer } from './js/charsTex.js?v=3';
+const c = document.getElementById('c'), ar = new XRDabba(c, document.body);
+ar.gl = c.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true }); ar.initGL();
+const INFO = { raju: ['Raju', 'batsman'], bunty: ['Bunty', 'bowler'], pinky: ['Pinky', 'batswoman'], meera: ['Meera', 'bowler'], chacha: ['Chacha', 'commentator'], dadi: ['Dadi', 'umpire'] };
+const draw = makeTexCharRenderer(ar.gl), loading = {};
+const chars = {}; let cur = 'raju', yaw = 0.4, auto = true, dragX = null;
+const bar = document.getElementById('bar');
+for (const n of Object.keys(INFO)) { const b = document.createElement('button'); b.textContent = INFO[n][0]; b.onclick = () => { cur = n; auto = true; sel(); }; bar.appendChild(b); }
+function sel() { [...bar.children].forEach((b, i) => b.classList.toggle('on', Object.keys(INFO)[i] === cur)); document.getElementById('who').textContent = `${INFO[cur][0]} · ${INFO[cur][1]} · drag to turn`; }
+sel();
+c.addEventListener('pointerdown', e => { dragX = e.clientX; auto = false; });
+addEventListener('pointermove', e => { if (dragX != null) { yaw += (e.clientX - dragX) * 0.012; dragX = e.clientX; } });
+addEventListener('pointerup', () => dragX = null);
+const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], norm = a => { const l = Math.hypot(...a); return a.map(v => v / l); };
+function lookAt(e, t, u) { const z = norm(sub(e, t)), x = norm(cross(u, z)), y = cross(z, x); return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]); }
+const persp = (f, a, n, fr) => { const t = 1 / Math.tan(f / 2); return new Float32Array([t / a, 0, 0, 0, 0, t, 0, 0, 0, 0, (fr + n) / (n - fr), -1, 0, 0, 2 * fr * n / (n - fr), 0]); };
+function frame(t) {
+  const dpr = Math.min(2, devicePixelRatio || 1), W = c.clientWidth * dpr | 0, H = c.clientHeight * dpr | 0;
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  if (auto) yaw += 0.008;
+  const gl = ar.gl; gl.viewport(0, 0, W, H); gl.clearColor(0.98, 0.957, 0.902, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (!chars[cur] && !loading[cur]) { loading[cur] = true; loadTexChar(`models/${cur}.json?v=1`).then(c => chars[cur] = c); }
+  const ch = chars[cur];
+  if (ch) {
+    const br = Math.sin(t / 700) * 0.02, pose = { spine: [br * 0.5, 0, 0], head: [-br, Math.sin(t / 1300) * 0.15, 0] };            // gentle breathing
+    const mats = boneMatrices(ch, pose, { origin: [0, 0, 0], right: [Math.cos(yaw), 0, -Math.sin(yaw)], up: [0, 1, 0], fwd: [Math.sin(yaw), 0, Math.cos(yaw)], scale: 1 });
+    const asp = W / H, dist = asp < 0.8 ? 2.6 : 2.0;
+    draw(persp(0.62, asp, 0.1, 20), lookAt([0, 0.62, dist], [0, 0.5, 0], [0, 1, 0]), [{ ch, mats }]);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.ok = true;
+</script></body></html>
