@@ -3,21 +3,34 @@ export const SHOTS = ['Drive', 'Pull', 'Cut', 'Loft', 'Sweep', 'Block'];
 export const DELS = ['Yorker', 'Bouncer', 'Spin', 'Slower', 'Wide line', 'Good length'];
 const PACE = new Set(['Yorker', 'Bouncer', 'Good length']), SPIN = new Set(['Spin', 'Slower']);
 // cell types: G<n> ground shot worth n, A aerial (catchable), E edge risk, D defended, W wicket attack
+// v2.0 matchup table, built for DABBA REVEAL (both players secretly choose a face): every face beats some faces and loses to others.
+// Balance checked by game-theory simulation (07./_working_files/v2_matchup): no face is dominant, every face is worth picking.
+// cell types: H middled (batter read it), G<n> ground shot worth n, A aerial (catchable), E edge risk, D defended, W beaten, X wide (+1, re-bowl)
 export const MATRIX = {
-  Drive: ['D', 'D', 'G4', 'A', 'G4', 'G4'],
-  Pull: ['W', 'A', 'G4', 'E', 'G2', 'G1'],
-  Cut: ['D', 'A', 'G2', 'G2', 'G4', 'G1'],
-  Loft: ['E', 'E', 'A', 'A', 'A', 'A'],
-  Sweep: ['W', 'E', 'G4', 'G2', 'D', 'G1'],
-  Block: ['D', 'D', 'G1', 'G1', 'D', 'D'],
+  Drive: ['H', 'D', 'E', 'E', 'E', 'D'],
+  Pull: ['W', 'H', 'G1', 'G2', 'E', 'G1'],
+  Cut: ['E', 'G4', 'W', 'G1', 'H', 'G2'],
+  Loft: ['W', 'E', 'A', 'G2', 'G4', 'G2'],
+  Sweep: ['W', 'E', 'G4', 'G2', 'D', 'E'],
+  Block: ['D', 'D', 'D', 'E', 'X', 'D'],
 };
+// equilibrium bowling mix (used by the computer bowler) and batter payoff table (runs minus wicket cost), from the simulation
+export const NASH_BOWL = [0.269, 0.067, 0.222, 0.2, 0.137, 0.104];
+export const PAYOFF = [[3.85, 0.27, -2.13, -2.13, -2.13, 0.27], [-2.98, 3.85, 1.0, 2.0, -2.13, 1.0], [-2.13, 2.8, -2.98, 1.0, 3.85, 2.0],
+  [-2.98, -2.13, -0.71, 2.0, 2.8, 2.0], [-2.98, -2.13, 2.8, 2.0, 0.27, -2.13], [0.27, 0.27, 0.27, -2.13, 1.0, 0.27]];
+// what beats what, for the help card
+export const COUNTERS = { Yorker: 'Drive', Bouncer: 'Pull, Cut', Spin: 'Sweep', Slower: 'Pull, Loft, Sweep', 'Wide line': 'Cut, Loft', 'Good length': 'Cut, Loft' };
+// the verdict shown on the reveal card, before the timing decides the rest
+export const VERDICT = { H: ['BATTER READ IT!', 'bat'], G: ['FAIR CONTEST', 'even'], A: ['UP IN THE AIR…', 'even'], D: ['SAFE SHOT', 'even'], E: ['BOWLER READ IT!', 'bowl'], W: ['BOWLER READ IT!', 'bowl'], X: ['WIDE LEFT ALONE', 'bat'] };
 export const ZONES = ['Fine leg', 'Square leg', 'Midwicket', 'Long-on', 'Long-off', 'Cover', 'Point', 'Third man'];
 export const SHOT_ZONE = { Drive: 'Cover', Pull: 'Midwicket', Cut: 'Point', Loft: 'Long-on', Sweep: 'Fine leg', Block: null };
+// v2.0 swipe batting: swipe UP = straight zone, swipe SIDEWAYS = angled zone (lets the batter hit into a gap)
+export const SHOT_ZONES = { Drive: ['Long-off', 'Cover'], Pull: ['Midwicket', 'Square leg'], Cut: ['Point', 'Third man'], Loft: ['Long-on', 'Midwicket'], Sweep: ['Square leg', 'Fine leg'], Block: [null, null] };
 export const GROUNDS = { gully: { name: 'Gully lane', fielders: 3, window: true }, rooftop: { name: 'Rooftop', fielders: 3, window: false },
   maidan: { name: 'Maidan', fielders: 4, window: false }, stadium: { name: 'Stadium', fielders: 5, window: false, lights: true } };
 
 // timing windows (ms either side of the ball reaching the bat)
-const CELL_DIFFICULTY = { G: 1.0, D: 0.9, A: 0.8, E: 0.65, W: 0.55 };   // how hard this shot is against this ball
+const CELL_DIFFICULTY = { H: 1.0, G: 1.0, D: 0.9, A: 0.8, E: 0.65, W: 0.55, X: 1.0 };   // how hard this shot is against this ball
 export function timingWindows(delivery, cond, easy = false, shot = null) {
   let perfect = 42, good = 115;
   if (shot) { const c = MATRIX[shot][DELS.indexOf(delivery)][0]; const k = CELL_DIFFICULTY[c] ?? 1; perfect *= k; good *= (0.5 + 0.5 * k); }
@@ -37,11 +50,14 @@ export function classifyTap(dtMs, win) { // dt < 0 = early, > 0 = late; null = n
 }
 
 // resolve one ball -> {runs, out, how, cell, zone, fielded, key}
-export function resolve(shot, delivery, timing, field, ground = 'gully') {
-  const cell = MATRIX[shot][DELS.indexOf(delivery)], zone = SHOT_ZONE[shot], fielded = !!zone && field.has(zone);
+export function resolve(shot, delivery, timing, field, ground = 'gully', side = null) {
+  const cell = MATRIX[shot][DELS.indexOf(delivery)], zone = side == null ? SHOT_ZONE[shot] : SHOT_ZONES[shot][side], fielded = !!zone && field.has(zone);
   const gullyWindow = GROUNDS[ground].window;
   let runs = 0, out = false, how = null;
-  if (cell[0] === 'G') {
+  let extra = false;
+  if (cell === 'H') runs = { Perfect: 6, Good: 4, Early: 2, Late: 1 }[timing];
+  else if (cell === 'X') { runs = 1; extra = true; }
+  else if (cell[0] === 'G') {
     const n = +cell[1];
     runs = { Perfect: { 1: 2, 2: 4, 4: 4 }, Good: { 1: 1, 2: 2, 4: 4 }, Early: { 1: 0, 2: 1, 4: 1 }, Late: { 1: 0, 2: 0, 4: 1 } }[timing][n];
     if (timing !== 'Perfect' && fielded) runs = runs === 4 ? 2 : runs === 2 ? 1 : runs;
@@ -53,10 +69,10 @@ export function resolve(shot, delivery, timing, field, ground = 'gully') {
     else if (fielded) { out = true; how = 'caught'; } else runs = 1;
   } else if (cell === 'E') { ({ runs, out } = { Perfect: { runs: 2, out: false }, Good: { runs: 1, out: false }, Early: { runs: 0, out: false }, Late: { runs: 0, out: true } }[timing]); if (out) how = 'caught behind'; }
   else if (cell === 'D') runs = timing === 'Perfect' ? 1 : 0;
-  else if (cell === 'W') { ({ runs, out } = { Perfect: { runs: 1, out: false }, Good: { runs: 0, out: false }, Early: { runs: 0, out: true }, Late: { runs: 0, out: true } }[timing]); if (out) how = delivery === 'Yorker' ? 'bowled' : 'lbw'; }   // early or late against a wicket ball = beaten
+  else if (cell === 'W') { ({ runs, out } = { Perfect: { runs: 1, out: false }, Good: { runs: 0, out: false }, Early: { runs: 0, out: false }, Late: { runs: 0, out: true } }[timing]); if (out) how = delivery === 'Yorker' || delivery === 'Spin' ? 'bowled' : 'lbw'; }   // beaten: late = out
   const key = out ? (how === 'window' ? 'OUT_WINDOW' : how === 'caught' || how === 'caught behind' ? 'OUT_CAUGHT' : 'OUT_BOWLED')
-            : runs === 6 ? 'SIX' : runs === 4 ? 'FOUR' : runs === 2 ? 'DOUBLE' : runs === 1 ? 'SINGLE' : 'DOT';
-  return { runs, out, how, cell, zone, fielded, key, shot, delivery, timing };
+            : extra ? 'WIDE' : runs === 6 ? 'SIX' : runs === 4 ? 'FOUR' : runs === 2 ? 'DOUBLE' : runs === 1 ? 'SINGLE' : 'DOT';
+  return { runs, out, how, cell, zone, fielded, key, shot, delivery, timing, extra, side };
 }
 
 const rnd = a => a[Math.floor(Math.random() * a.length)];
@@ -69,6 +85,15 @@ export function smartField(n, log) {
   const hot = Object.keys(w).sort((a, b) => w[b] - w[a]).slice(0, Math.max(1, n - 1));
   const rest = ZONES.filter(z => !hot.includes(z)).sort(() => Math.random() - 0.5);
   return { field: new Set([...hot, ...rest].slice(0, n)), hot };
+}
+// computer bowler for solo modes: mixes the equilibrium with a counter to the batter's recent favourite shots
+export function aiDelivery(log, level = 0) {
+  const f = SHOTS.map(() => 1); for (const r of log.slice(-8)) f[SHOTS.indexOf(r.shot)] += 1.5;
+  const t = f.reduce((a, b) => a + b, 0), adapt = Math.min(0.75, 0.35 + 0.08 * level);
+  const pay = DELS.map((_, d) => f.reduce((a, w, s) => a + w / t * PAYOFF[s][d], 0));
+  const lo = Math.min(...pay), sm = pay.map(p => Math.exp(-(p - lo) / 0.8)), ss = sm.reduce((a, b) => a + b, 0);
+  const w = DELS.map((_, d) => (1 - adapt) * NASH_BOWL[d] + adapt * sm[d] / ss);
+  let u = Math.random() * w.reduce((a, b) => a + b, 0); for (let d = 0; d < 6; d++) { u -= w[d]; if (u <= 0) return d; } return 5;
 }
 export function randomField(n) { const z = [...ZONES].sort(() => Math.random() - 0.5); return new Set(z.slice(0, n)); }
 
@@ -94,12 +119,12 @@ export class Match {
   setField(zones) { this.inn.field = new Set(zones); this.phase = 'roll'; }
   autoField() { this.setField(randomField(this.fielders)); }
   useReroll(side) { if (this.inn.rerolls[side] > 0) { this.inn.rerolls[side]--; return true; } return false; }
-  playBall(shotIdx, delIdx, timing) {
-    const I = this.inn, r = resolve(SHOTS[shotIdx], DELS[delIdx], timing, I.field, this.ground);
-    I.runs += r.runs; if (r.out) I.wkts++; I.balls++; I.log.push(r);
-    r.overBall = `${Math.floor((I.balls - 1) / 6)}.${((I.balls - 1) % 6) + 1}`;
+  playBall(shotIdx, delIdx, timing, side = null) {
+    const I = this.inn, r = resolve(SHOTS[shotIdx], DELS[delIdx], timing, I.field, this.ground, side);
+    I.runs += r.runs; if (r.out) I.wkts++; if (!r.extra) I.balls++; I.log.push(r);   // a wide is bowled again
+    r.overBall = `${Math.floor(Math.max(0, I.balls - 1) / 6)}.${(Math.max(0, I.balls - 1) % 6) + 1}`;
     r.inningsOver = I.wkts >= I.wickets || I.balls >= I.overs * 6 || (I.target != null && I.runs >= I.target);
-    r.overDone = !r.inningsOver && I.balls % 6 === 0;
+    r.overDone = !r.inningsOver && !r.extra && I.balls % 6 === 0;
     if (r.overDone) I.rerolls = { bat: 1, bowl: 1 };
     this.phase = r.inningsOver ? 'inningsEnd' : r.overDone ? 'field' : 'roll';
     if (r.inningsOver) this.endInnings();

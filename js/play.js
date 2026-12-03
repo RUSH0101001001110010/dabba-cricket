@@ -1,16 +1,18 @@
 // Dabba Cricket: game controller (match flow, UI, AR scene, timing tap, sound + effects)
-import { XRDabba, xrSupported, FACE_NAMES } from './xrar.js?v=18';
-import { Match, SHOTS, DELS, ZONES, timingWindows, classifyTap, smartField, randomField } from './rules.js?v=17';
-import { deliveryPos, deliveryTime, shotPos, addBall, addFielder, addShadow, addTrail, addFallingStumps, ZONE_ANGLE, ease } from './scene.js?v=17';
-import { line } from './commentary.js?v=17';
-import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=18';
+import { XRDabba, xrSupported, FACE_NAMES } from './xrar.js?v=20';
+import { Match, SHOTS, DELS, ZONES, MATRIX, VERDICT, COUNTERS, SHOT_ZONES, timingWindows, classifyTap, smartField, randomField, aiDelivery } from './rules.js?v=20';
+import { deliveryPos, deliveryTime, shotPos, addBall, addFielder, addShadow, addTrail, addFallingStumps, ZONE_ANGLE, ease } from './scene.js?v=20';
+import { line } from './commentary.js?v=20';
+import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=20';
 import { initAudio, sfx, voice, setMuted, isMuted, ambience } from './sfx.js?v=17';
 
 const $ = s => document.querySelector(s);
 const show = (sel, on = true) => { for (const s of sel.split(',')) $(s.trim()).hidden = !on; };
-const hideAll = () => show('#toss,#conds,#field,#rollPanel,#faces,#chips,#tapzone,#callout,#perfectTag,#comm,#resultBtns,#overlay,#hint,#vs,#count,#sticker,#crack,#lvl,#replayTag', false);
+const hideAll = () => show('#reveal,#help,#toss,#conds,#field,#rollPanel,#faces,#chips,#tapzone,#callout,#perfectTag,#comm,#resultBtns,#overlay,#hint,#vs,#count,#sticker,#crack,#lvl,#replayTag', false);
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const opts = { mode: 'vs', lang: 'ro', easy: false };
+const opts = { mode: 'vs', lang: 'ro', easy: false, luck: false };
+const DNAME = d => d === 'Wide line' ? 'Wide' : d;   // the face says WIDE
+let aiBowl = -1;   // solo modes: the computer's secret delivery for this ball
 let match = null, ar = null, faces = null, anim = null, showField = false, view2d = false, phase = 'home', autoTimer = null, dadiAt = 0;
 // the approved three.js characters replace the paper puppets once three.js has loaded (puppets stay as the fallback)
 let cast = null, castList = null, castF = null;
@@ -122,7 +124,7 @@ function tapOrWait(el, ms) { return new Promise(res => { let done = false; const
 // ---------- match start ----------
 async function startGame() {
   clearTimeout(autoTimer);
-  opts.lang = $('#lang').value; opts.easy = $('#easy').checked;
+  opts.lang = $('#lang').value; opts.easy = $('#easy').checked; opts.luck = $('#luck').checked;
   const names = [$('#n1').value.trim() || 'Player 1', opts.mode !== 'vs' ? 'Computer' : ($('#n2').value.trim() || 'Player 2')];
   match = opts.mode === 'challenge' ? new Match({ mode: 'challenge', names, overs: Infinity, wickets: 1 }) : new Match({ mode: opts.mode, names }); firstBall = true;
   Object.assign(ch, { beat: false, streak: 0, bestStreak: 0, lastBall: null, hot: [] });
@@ -131,7 +133,7 @@ async function startGame() {
   let bat = 0;
   if (opts.mode === 'challenge') {
     $('#lvlSmall').textContent = 'SOLO · ONE WICKET'; $('#lvlTxt').textContent = 'GULLY CHALLENGE';
-    $('#lvlEff').textContent = (ch.best.runs ? `Your best: ${ch.best.runs}. ` : '') + 'Roll both dabbas every ball: one is your shot, the other is the computer\'s ball. Every over gets harder, and the computer captain moves fielders to where you score.';
+    $('#lvlEff').textContent = (ch.best.runs ? `Your best: ${ch.best.runs}. ` : '') + (opts.luck ? 'Roll both dabbas every ball: one is your shot, the other is the computer\'s ball.' : 'Every ball, secretly turn your BAT dabba to the shot you want. The computer picks its ball in secret and learns your habits.') + ' Every over gets harder, and the computer captain moves fielders to where you score.';
     $('#lvl .skip').textContent = 'tap to start'; show('#lvl'); sfx.drumroll(0.8); await tapOrWait($('#lvl'), Infinity); show('#lvl', false); $('#lvl .skip').textContent = 'tap to continue';
   }
   if (opts.mode === 'vs') {
@@ -184,26 +186,52 @@ $('#fieldAuto').onclick = () => {           // RANDOM only fills in a field; the
 $('#fieldOk').onclick = () => { match.setField(chosen); say('FIELD_SET'); beginBall(); };
 
 // ---------- roll + read ----------
+const solo = () => match.mode !== 'vs';
+// ---------- DABBA REVEAL (v2.0): both players secretly set a face under their hand, then lift together ----------
 function beginBall() {
-  phase = 'roll'; faces = null; showField = false; anim = null; if (ar) ar.hideBatStumps = false;
+  faces = null; showField = false; anim = null; if (ar) { ar.hideBatStumps = false; ar.paused = true; }
+  aiBowl = solo() && !opts.luck ? aiDelivery(match.inn.log, match.over) : -1;
+  if (opts.luck) { startRead(); return; }
+  phase = 'pick'; hideAll(); updateScore(); show('#reveal');
+  const bat = match.names[match.inn.bat].toUpperCase(), bowl = match.names[match.inn.bowl].toUpperCase();
+  $('#revTitle').textContent = solo() ? 'PICK YOUR SHOT' : 'DABBA REVEAL';
+  $('#revSub').innerHTML = solo() ? `Secretly turn your <b>BAT</b> dabba to the shot you want and cover it with your hand. The computer has already picked its ball…`
+    : `<b>${escapeHtml(bat)}</b> (bat) and <b>${escapeHtml(bowl)}</b> (bowl): secretly turn your dabba to the face you want and cover it with your hand. No peeking!`;
+  sfx.drumroll(0.5);
+}
+$('#revGo').onclick = async e => {
+  e.stopPropagation(); if (phase !== 'pick') return; phase = 'countdown'; sfx.pop(); show('#reveal', false); say('REVEAL');
+  show('#count'); sfx.heartbeat(3, 0.45);
+  for (const n of ['3', '2', '1']) { $('#count').textContent = n; $('#count').classList.remove('go'); await wait(550); }
+  $('#count').textContent = 'DABBA!'; $('#count').classList.add('go'); sfx.slam(); if (navigator.vibrate) navigator.vibrate(80); await wait(650);
+  show('#count', false); startRead(true);
+};
+$('#helpBtn').onclick = e => { e.stopPropagation(); sfx.pop(); show('#help', $('#help').hidden); };
+$('#help').onclick = () => show('#help', false);
+function startRead(revealed = false) {
+  phase = 'roll';
   hideAll(); updateScore(); show('#rollPanel,#chips'); show('#manualBtn', !!ar);
-  $('#rollTitle').textContent = `${match.names[match.inn.bat].toUpperCase()} vs ${match.names[match.inn.bowl].toUpperCase()}: ROLL!`;
-  $('#rollSub').textContent = ar ? 'Roll both dabbas, then point the phone at them.' : 'Roll both dabbas, then tap the faces on top.';
-  setChipText('#cBat', '—'); setChipText('#cBowl', '—');
-  if (ar) { ar.paused = false; if (firstBall) ar.readNow(); else ar.newRoll(); firstBall = false; show('#hint'); $('#hint').textContent = 'Keep both dabbas in view · about a ruler apart'; sfx.drumroll(0.6); }
+  $('#rollTitle').textContent = revealed ? 'LIFT YOUR HANDS!' : `${match.names[match.inn.bat].toUpperCase()} vs ${match.names[match.inn.bowl].toUpperCase()}: ROLL!`;
+  $('#rollSub').textContent = revealed ? (ar ? 'Show both dabbas to the phone.' : 'Tap the faces you chose.') : ar ? 'Roll both dabbas, then point the phone at them.' : 'Roll both dabbas, then tap the faces on top.';
+  setChipText('#cBat', '—'); setChipText('#cBowl', aiBowl >= 0 ? 'COMPUTER: ???' : '—');
+  if (ar) { ar.paused = false; if (firstBall || revealed) ar.readNow(); else ar.newRoll(); firstBall = false; show('#hint'); $('#hint').textContent = 'Keep both dabbas in view · about a ruler apart'; sfx.drumroll(0.6); }
   else openFaces();
 }
 async function onLocked(batFace, bowlFace) {
   if (phase !== 'roll') return;
+  if (aiBowl >= 0) bowlFace = aiBowl;   // solo pick mode: the bowl cube only marks the pitch, the computer bowls
   phase = 'reveal'; faces = { bat: batFace, bowl: bowlFace }; if (ar) ar.paused = true;
   hideAll(); show('#chips');
-  setChipText('#cBat', '🔒 ' + SHOTS[batFace].toUpperCase(), true); setChipText('#cBowl', '🔒 ' + DELS[bowlFace].toUpperCase(), true);
+  setChipText('#cBat', '🔒 ' + SHOTS[batFace].toUpperCase(), true); setChipText('#cBowl', '🔒 ' + DNAME(DELS[bowlFace]).toUpperCase(), true);
   if (navigator.vibrate) navigator.vibrate(60);
   // VS reveal card
   $('#vsBat').src = `img/faces/F${String(batFace + 1).padStart(2, '0')}.jpg`; $('#vsBowl').src = `img/faces/F${String(bowlFace + 7).padStart(2, '0')}.jpg`;
-  $('#vsBatTxt').textContent = SHOTS[batFace].toUpperCase(); $('#vsBowlTxt').textContent = DELS[bowlFace].toUpperCase();
+  $('#vsBatTxt').textContent = SHOTS[batFace].toUpperCase(); $('#vsBowlTxt').textContent = DNAME(DELS[bowlFace]).toUpperCase();
+  const cell = MATRIX[SHOTS[batFace]][bowlFace], [vt, vside] = opts.luck ? ['', ''] : VERDICT[cell[0]];
+  $('#vsVerdict').textContent = vt; $('#vsVerdict').className = vside; $('#vsVerdict').hidden = !vt;
   show('#vs'); sfx.slam();
-  await tapOrWait($('#vs'), 1500); show('#vs', false);
+  if (!opts.luck) { if (vside === 'bat') { say('READ_BAT'); sfx.crowd(0.6); } else if (vside === 'bowl') { say('READ_BOWL'); sfx.groan(); } }
+  await tapOrWait($('#vs'), opts.luck ? 1500 : 2200); show('#vs', false); show('#comm', false);
   // 3-2-1, bowler running in
   show('#count'); sfx.heartbeat(3, 0.5);
   for (const n of ['3', '2', '1']) { $('#count').textContent = n; $('#count').classList.remove('go'); await wait(500); }
@@ -214,7 +242,8 @@ function openFaces() {
   const sel = { bat: -1, bowl: -1 };
   const mk = (id, names, key) => { const g = $(id); g.innerHTML = ''; names.forEach((n, i) => { const b = document.createElement('button'); b.textContent = n.toUpperCase(); b.className = 'alt';
     b.onclick = () => { sfx.pop(); sel[key] = i; g.querySelectorAll('button').forEach((x, j) => x.classList.toggle('on', j === i)); $('#facesOk').disabled = sel.bat < 0 || sel.bowl < 0; }; g.appendChild(b); }); };
-  mk('#gBat', SHOTS, 'bat'); mk('#gBowl', DELS, 'bowl'); $('#facesOk').disabled = true;
+  mk('#gBat', SHOTS, 'bat'); mk('#gBowl', DELS.map(DNAME), 'bowl'); $('#facesOk').disabled = true;
+  const noBowl = aiBowl >= 0; $('#gBowl').hidden = noBowl; $('#gBowlLbl').hidden = noBowl; if (noBowl) sel.bowl = aiBowl;
   $('#facesOk').onclick = () => { phase = 'roll'; onLocked(sel.bat, sel.bowl); };
   show('#faces'); show('#rollPanel', false);
 }
@@ -228,6 +257,9 @@ function startDelivery() {
   const t0 = performance.now() + 400 + Math.random() * 900;                     // the run-up isn't always the same length
   anim = { type: 'delivery', del, shot, D, t0, runStart: performance.now(), arrive: t0 + D, tapped: null, done: false, bounced: false };
   anim.win = timingWindows(del, match.cond, opts.easy, shot); const k = lvlScale(); anim.win.perfect *= k; anim.win.good *= k;
+  anim.side = null; anim.down = null;
+  $('#meter').hidden = !opts.easy;                                              // v2.0: no bar by default, watch the ball itself
+  $('#swipeHelp').textContent = SHOTS[faces.bat] === 'Block' ? 'TAP AS THE BALL ARRIVES' : `SWIPE UP: ${SHOT_ZONES[shot][0].toUpperCase()}  ·  SIDEWAYS: ${SHOT_ZONES[shot][1].toUpperCase()}`;
   anim.target = 55 + Math.random() * 35;                                        // the bat sits somewhere different on the bar each ball
   const bat = $('#meter .bat') || Object.assign(document.createElement('div'), { className: 'bat' }); bat.style.left = anim.target + '%'; $('#meter').appendChild(bat);
   $('#meter .good').style.width = '0'; $('#meter .perf').style.width = '0';
@@ -244,20 +276,29 @@ function meterLoop() {
   else if (!anim.done && anim.tapped != null && now >= Math.max(anim.arrive, anim.tapAt)) finishDelivery(anim.tapped);
   if (anim && anim.type === 'delivery') requestAnimationFrame(meterLoop);
 }
-$('#tapzone').addEventListener('pointerdown', () => {
+// v2.0 swipe batting: the moment the finger goes down is the timing; the swipe direction picks the gap
+$('#tapzone').addEventListener('pointerdown', e => {
   if (!anim || anim.type !== 'delivery' || anim.tapped != null) return;
-  const now = performance.now(); if (now < anim.t0) { anim.tapped = -9999; anim.tapAt = now; return; }
-  anim.tapped = now - anim.arrive; anim.tapAt = now;
+  const now = performance.now(); anim.down = [e.clientX, e.clientY]; anim.tapAt = now + 180;   // give the swipe a moment to show its direction
+  if (now < anim.t0) { anim.tapped = -9999; return; }
+  anim.tapped = now - anim.arrive;
 });
+function swipeDir(e) {
+  if (!anim || anim.type !== 'delivery' || !anim.down || anim.side != null) return;
+  const dx = e.clientX - anim.down[0], dy = e.clientY - anim.down[1];
+  if (Math.hypot(dx, dy) > 24) anim.side = Math.abs(dx) > Math.abs(dy) * 0.8 ? 1 : 0;
+}
+$('#tapzone').addEventListener('pointermove', swipeDir);
+$('#tapzone').addEventListener('pointerup', e => { swipeDir(e); if (anim && anim.type === 'delivery' && anim.down && anim.side == null) anim.side = 0; });
 function finishDelivery(dt) {
   anim.done = true;
   const timing = classifyTap(dt, anim.win);
-  const r = match.playBall(faces.bat, faces.bowl, timing); r.dt = dt;
+  const r = match.playBall(faces.bat, faces.bowl, timing, anim.side ?? 0); r.dt = dt;
   const contact = timing === 'Perfect' || timing === 'Good' || (r.runs > 0 && !r.out);
   if (contact) sfx.bat(timing === 'Perfect'); else if (r.how === 'bowled' || r.how === 'lbw') sfx.stumps(); else sfx.whoosh();
   ch.lastBall = { del: anim.del, D: anim.D, r };
   const slow = timing === 'Perfect' && r.runs >= 4;
-  anim = { type: 'shot', r, t0: performance.now(), D: (r.runs >= 4 ? 1400 : 1000) * (slow ? 1.6 : 1), slow };
+  anim = { type: 'shot', r: r.extra ? { ...r, runs: 0 } : r, t0: performance.now(), D: (r.runs >= 4 ? 1400 : 1000) * (slow ? 1.6 : 1), slow };
   show('#tapzone', false);
   if (slow) { show('#perfectTag'); flash(); }
   if (r.how === 'bowled' || r.how === 'lbw') { if (ar) ar.hideBatStumps = true; }
@@ -284,7 +325,7 @@ function showResult(r) {
   phase = 'result'; showField = true; updateScore(); show('#perfectTag', false); $('#perfectTag').textContent = 'PERFECT TIMING!';
   const C = CALL[opts.lang] || CALL.ro;
   const big = r.out ? (r.how === 'window' ? C.window : r.how === 'bowled' ? C.bowled : r.how === 'lbw' ? C.lbw : C.catch)
-            : r.runs === 6 ? C.six : r.runs === 4 ? C.four : r.runs === 0 ? C.dot : C.run(r.runs);
+            : r.extra ? C.wide : r.runs === 6 ? C.six : r.runs === 4 ? C.four : r.runs === 0 ? C.dot : C.run(r.runs);
   const c = $('#callout'); c.textContent = big; c.classList.toggle('out', r.out); c.hidden = true; void c.offsetWidth; c.hidden = false;
   // feel
   if (r.runs === 6) { petals(36); sfx.six(); sfx.crowd(1.4); flash(); }
@@ -299,7 +340,7 @@ function showResult(r) {
     if (!ch.beat && ch.best.runs > 0 && R > ch.best.runs) { ch.beat = true; $('#perfectTag').textContent = 'NEW BEST!'; show('#perfectTag'); sfx.fanfare(); petals(30); }
     else if ([25, 50, 100].some(m => R >= m && R - r.runs < m)) { $('#perfectTag').textContent = R >= 100 ? 'HUNDRED!' : R >= 50 ? 'FIFTY!' : '25 UP!'; show('#perfectTag'); sfx.fanfare(); }
   }
-  $('#comm').innerHTML += `<div style="font:12px Bungee;color:#F7C51E;margin-top:3px">${r.shot.toUpperCase()} vs ${r.delivery.toUpperCase()} · ${r.timing.toUpperCase()}${r.dt != null && Math.abs(r.dt) < 2000 ? ` (${r.dt > 0 ? '+' : ''}${Math.round(r.dt)} ms)` : r.dt == null ? ' (NO SHOT)' : ''}${r.fielded ? ' · FIELDER AT ' + r.zone.toUpperCase() : ''}</div>`;
+  $('#comm').innerHTML += `<div style="font:12px Bungee;color:#F7C51E;margin-top:3px">${r.shot.toUpperCase()} vs ${DNAME(r.delivery).toUpperCase()} · ${r.extra ? 'WIDE, BOWL AGAIN' : r.timing.toUpperCase()}${r.dt != null && Math.abs(r.dt) < 2000 ? ` (${r.dt > 0 ? '+' : ''}${Math.round(r.dt)} ms)` : r.dt == null ? ' (NO SHOT)' : ''}${r.fielded ? ' · FIELDER AT ' + r.zone.toUpperCase() : ''}</div>`;
   show('#resultBtns');
   // move on automatically (tap anywhere to go now)
   clearTimeout(autoTimer); autoTimer = setTimeout(next, r.out || r.runs >= 4 ? 3800 : 2800);
@@ -327,6 +368,13 @@ function endMatch() {
   say(match.mode === 'practice' && w !== 0 ? 'LOSE' : 'WIN'); sfx.fanfare(); sfx.crowd(1.5, 3); petals(50);
   overlay(w < 0 ? 'TIE!' : 'MOHALLA CHAMPION!', txt, 'REMATCH', () => startGame(), true);
 }
+// this over's balls, wides included (a wide doesn't count as one of the six)
+function overLog(I) {
+  const legal = I.balls % 6 === 0 && I.balls > 0 && phase === 'result' ? 6 : I.balls % 6, out = [];
+  let n = 0; for (let k = I.log.length - 1; k >= 0; k--) { const r = I.log[k]; if (!r.extra) { if (n >= legal) break; n++; } out.unshift(r); }
+  return { list: out, legal };
+}
+const ballChip = r => r.extra ? '<i class="br">wd</i>' : r.out ? '<i class="bw">W</i>' : `<i class="b${r.runs >= 6 ? 6 : r.runs >= 4 ? 4 : r.runs ? 'r' : 0}">${r.runs ? r.runs : '•'}</i>`;
 function updateScore() {
   $('#score').hidden = !(match && match.inn) || phase === 'home';
   if (isCh() && match.inn) { scoreChallenge(); return; }
@@ -339,8 +387,8 @@ function updateScore() {
   $('#sTarget').textContent = I.target ? `NEED ${need} OFF ${left} BALL${left === 1 ? '' : 'S'}` : (match.innings.length === 1 ? '1ST INNINGS' : '');
   $('#sTarget').classList.toggle('hot', !!I.target && left <= 6 && need > 0);
   // this over, ball by ball
-  const inOver = I.balls % 6 === 0 && I.balls > 0 && phase === 'result' ? 6 : I.balls % 6, last = I.log.slice(I.log.length - inOver);
-  $('#sBalls').innerHTML = last.map(r => r.out ? '<i class="bw">W</i>' : `<i class="b${r.runs >= 6 ? 6 : r.runs >= 4 ? 4 : r.runs ? 'r' : 0}">${r.runs ? r.runs : '•'}</i>`).join('') + '<i class="e"></i>'.repeat(Math.max(0, 6 - last.length));
+  const ol = overLog(I);
+  $('#sBalls').innerHTML = ol.list.map(ballChip).join('') + '<i class="e"></i>'.repeat(Math.max(0, 6 - ol.legal));
   $('#sCond').textContent = `${PITCH_NAME[match.cond.pitch]} · ${match.cond.light === 'Floodlights' ? 'DAY-NIGHT' : 'DAY'} · ${I.wickets - I.wkts} WKT${I.wickets - I.wkts === 1 ? '' : 'S'} LEFT`;
 }
 function scoreChallenge() {
@@ -350,8 +398,8 @@ function scoreChallenge() {
   const need = B - R + 1;
   $('#sTarget').textContent = !B ? 'GULLY CHALLENGE' : ch.beat ? 'NEW BEST! KEEP GOING' : `${need} TO BEAT YOUR BEST`;
   $('#sTarget').classList.toggle('hot', !!B && !ch.beat && need <= 6);
-  const inOver = I.balls % 6 === 0 && I.balls > 0 && phase === 'result' ? 6 : I.balls % 6, last = I.log.slice(I.log.length - inOver);
-  $('#sBalls').innerHTML = last.map(r => r.out ? '<i class="bw">W</i>' : `<i class="b${r.runs >= 6 ? 6 : r.runs >= 4 ? 4 : r.runs ? 'r' : 0}">${r.runs ? r.runs : '•'}</i>`).join('') + '<i class="e"></i>'.repeat(Math.max(0, 6 - last.length));
+  const ol = overLog(I);
+  $('#sBalls').innerHTML = ol.list.map(ballChip).join('') + '<i class="e"></i>'.repeat(Math.max(0, 6 - ol.legal));
   $('#sCond').textContent = `LEVEL ${match.over + 1} · ${match.fielders} FIELDERS${ch.streak >= 2 ? ` · STREAK ${ch.streak}` : ''}`;
 }
 // ---------- challenge end: instant replay, best score, share ----------
@@ -404,9 +452,9 @@ async function shareCard() {
 $('#ovShare').onclick = () => shareCard();
 // Indian TV / gully words for the big result text, per commentary language
 const CALL = {
-  ro: { six: 'CHHAKKA!', four: 'CHAUKA!', catch: 'CATCH OUT!', bowled: 'CLEAN BOWLED!', lbw: 'LBW OUT!', window: 'KHIDKI TOOTI! OUT!', dot: 'DOT BALL', run: n => `${n} RUN${n > 1 ? 'S' : ''}` },
-  en: { six: 'SIX!', four: 'FOUR!', catch: 'CATCH OUT!', bowled: 'CLEAN BOWLED!', lbw: 'LBW OUT!', window: 'WINDOW BROKEN! OUT!', dot: 'DOT BALL', run: n => `${n} RUN${n > 1 ? 'S' : ''}` },
-  hi: { six: 'छक्का!', four: 'चौका!', catch: 'कैच आउट!', bowled: 'क्लीन बोल्ड!', lbw: 'LBW आउट!', window: 'खिड़की टूटी! आउट!', dot: 'डॉट बॉल', run: n => `${n} रन` },
+  ro: { wide: 'WIDE! +1', six: 'CHHAKKA!', four: 'CHAUKA!', catch: 'CATCH OUT!', bowled: 'CLEAN BOWLED!', lbw: 'LBW OUT!', window: 'KHIDKI TOOTI! OUT!', dot: 'DOT BALL', run: n => `${n} RUN${n > 1 ? 'S' : ''}` },
+  en: { wide: 'WIDE! +1', six: 'SIX!', four: 'FOUR!', catch: 'CATCH OUT!', bowled: 'CLEAN BOWLED!', lbw: 'LBW OUT!', window: 'WINDOW BROKEN! OUT!', dot: 'DOT BALL', run: n => `${n} RUN${n > 1 ? 'S' : ''}` },
+  hi: { wide: 'वाइड! +1', six: 'छक्का!', four: 'चौका!', catch: 'कैच आउट!', bowled: 'क्लीन बोल्ड!', lbw: 'LBW आउट!', window: 'खिड़की टूटी! आउट!', dot: 'डॉट बॉल', run: n => `${n} रन` },
 };
 const PITCH_NAME = { Dusty: 'DRY TURNER', Green: 'GREEN TOP', Flat: 'FLAT TRACK' };
 

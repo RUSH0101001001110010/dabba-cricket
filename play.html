@@ -98,6 +98,11 @@ button:disabled{opacity:.45}
 .shake{animation:shake .5s}@keyframes shake{0%,100%{transform:none}20%{transform:translate(-5px,2px)}40%{transform:translate(4px,-3px)}60%{transform:translate(-3px,2px)}80%{transform:translate(2px,-1px)}}
 #callout{animation:pop .45s cubic-bezier(.2,1.7,.4,1)}@keyframes pop{0%{transform:translate(-50%,-50%) rotate(-3deg) scale(.6);opacity:0}100%{transform:translate(-50%,-50%) rotate(-3deg) scale(1);opacity:1}}
 #perfectTag{position:absolute;left:50%;top:15%;transform:translateX(-50%);font:15px Bungee;color:var(--grn);-webkit-text-stroke:1.5px var(--ink)}
+#swipeHelp{position:absolute;left:50%;transform:translateX(-50%);bottom:132px;font:12px Bungee;color:#fff;-webkit-text-stroke:.6px var(--ink);text-shadow:2px 2px 0 var(--ink);white-space:nowrap}
+#vsVerdict{position:absolute;left:50%;top:13%;transform:translateX(-50%) rotate(-2deg);font:clamp(16px,4vw,26px) Bungee;padding:4px 14px;border:3px solid var(--ink);border-radius:10px;background:var(--crm);color:var(--ink);box-shadow:3px 3px 0 var(--ink);animation:pop .45s .25s both cubic-bezier(.2,1.7,.4,1)}
+#vsVerdict.bat{background:var(--mar)}#vsVerdict.bowl{background:#9cc6ef}
+#help table{margin:6px auto;border-collapse:collapse;font-size:13px;text-align:left}#help td{padding:2px 8px;border-bottom:1px solid #0003}#help td:first-child{font:11px Bungee}
+#sBalls i.br{background:#9cc6ef;font-size:8px}
 </style>
 </head>
 <body>
@@ -114,17 +119,23 @@ button:disabled{opacity:.45}
   <div id="conds" class="card" hidden><small>TODAY'S PITCH</small><div id="condTxt"></div><p id="condEff"></p><small class="skip">tap to start the match</small></div>
   <!-- field setter -->
   <div id="field" class="panel" hidden><h2 id="fieldTitle">BOWLER: SET YOUR FIELD</h2><div style="font-size:13px">Batsman, look away! Tap <span id="fieldN">3</span> places.</div><div class="ground"><div class="strip"></div></div><div class="row"><button id="fieldAuto" class="alt small">RANDOM</button><button id="fieldOk" disabled>DONE</button></div></div>
+  <!-- v2.0 dabba reveal -->
+  <div id="reveal" class="panel" hidden><h2 id="revTitle">DABBA REVEAL</h2><div id="revSub" style="font-size:14px"></div>
+    <div class="row" style="margin-top:8px"><button id="revGo">READY! COUNT US IN</button><button id="helpBtn" class="alt small">WHAT BEATS WHAT?</button></div></div>
+  <div id="help" class="card" hidden><small>WHAT BEATS WHAT · BOWLER'S BALL ← BATTER'S ANSWER</small>
+    <table><tr><td>YORKER</td><td>← Drive</td></tr><tr><td>BOUNCER</td><td>← Pull, Cut</td></tr><tr><td>SPIN</td><td>← Sweep</td></tr><tr><td>SLOWER</td><td>← Pull, Loft, Sweep</td></tr><tr><td>WIDE</td><td>← Cut, Loft · Block = free run</td></tr><tr><td>GOOD LENGTH</td><td>← Cut, Loft</td></tr></table>
+    <p style="font-size:12px;margin:4px 0 0">Block is always safe but scores little. Guess what your friend will pick!</p><small class="skip">tap to close</small></div>
   <!-- roll / read -->
   <div id="rollPanel" class="panel" hidden><h2 id="rollTitle">ROLL BOTH DABBAS</h2><div id="rollSub" style="font-size:14px">Point the phone at both cubes.</div>
     
     <div style="margin-top:6px"><button id="manualBtn" class="small alt">CAN'T SCAN? TAP FACES</button></div></div>
   <!-- manual face picker -->
-  <div id="faces" class="panel" hidden><h2>TAP THE TOP FACES</h2><div style="font:12px Bungee;color:#8a6b00">BATSMAN CUBE</div><div class="grid" id="gBat"></div><div style="font:12px Bungee;color:var(--blu)">BOWLER CUBE</div><div class="grid" id="gBowl"></div><button id="facesOk" disabled>USE THESE</button></div>
+  <div id="faces" class="panel" hidden><h2>TAP THE TOP FACES</h2><div style="font:12px Bungee;color:#8a6b00">BATSMAN CUBE</div><div class="grid" id="gBat"></div><div id="gBowlLbl" style="font:12px Bungee;color:var(--blu)">BOWLER CUBE</div><div class="grid" id="gBowl"></div><button id="facesOk" disabled>USE THESE</button></div>
   <div class="chips" id="chips" hidden><div class="chip bat" id="cBat"><small>BATSMAN CUBE</small><span>—</span></div><div class="chip bowl" id="cBowl"><small>BOWLER CUBE</small><span>—</span></div></div>
   <!-- delivery -->
-  <div id="tapzone" hidden><div id="meter"><div class="good"></div><div class="perf"></div><div class="dot"></div></div><div class="big">TAP!</div></div>
+  <div id="tapzone" hidden><div id="swipeHelp"></div><div id="meter"><div class="good"></div><div class="perf"></div><div class="dot"></div></div><div class="big">SWIPE!</div></div>
   <!-- VS reveal, countdown, effects -->
-  <div id="vs" hidden><div class="side bat"><img id="vsBat" alt=""><b id="vsBatTxt"></b></div><div class="vsx">VS</div><div class="side bowl"><img id="vsBowl" alt=""><b id="vsBowlTxt"></b></div></div>
+  <div id="vs" hidden><div class="side bat"><img id="vsBat" alt=""><b id="vsBatTxt"></b></div><div class="vsx">VS</div><div class="side bowl"><img id="vsBowl" alt=""><b id="vsBowlTxt"></b></div><div id="vsVerdict" hidden></div></div>
   <div id="count" hidden></div>
   <div id="flash" hidden></div>
   <div id="fx"></div>
@@ -148,14 +159,15 @@ button:disabled{opacity:.45}
       <label>Batsman/Player 1 <input id="n1" value="Raju" maxlength="12"></label>
       <label id="n2wrap">Player 2 <input id="n2" value="Meera" maxlength="12"></label>
       <label>Commentary <select id="lang"><option value="ro">Hinglish</option><option value="hi">हिंदी</option><option value="en">English</option></select></label>
-      <label><input type="checkbox" id="easy" style="width:auto"> Easy timing</label>
+      <label><input type="checkbox" id="easy" style="width:auto"> Easy timing (shows the timing bar)</label>
+      <label><input type="checkbox" id="luck" style="width:auto"> Luck mode: roll the dabbas instead of choosing</label>
       <p class="row" style="margin-top:12px"><button id="startAR">START AR</button><button id="startNoAR" class="alt">PLAY WITHOUT AR</button></p>
       <p id="homeMsg"></p>
-      <p style="font-size:13px">Print the cubes first: <a href="index.html">home page</a> · version 1.8</p>
+      <p style="font-size:13px">Print the cubes first: <a href="index.html">home page</a> · version 2.0</p>
     </div>
   </div>
 </div>
 <script>window.onerror = (m) => { window.__err = String(m); const e = document.getElementById('homeMsg'); if (e) e.textContent = 'Error: ' + m; };</script>
-<script type="module" src="js/play.js?v=18"></script>
+<script type="module" src="js/play.js?v=20"></script>
 </body>
 </html>
