@@ -8,7 +8,7 @@
 //  - follow-through and secondary motion: the swing overshoots and settles; the paper card bends with speed
 //  - squash and stretch on landings; a soft shadow under each puppet that shrinks when it jumps
 //  - fielders chase the ball and dive for catches; idle puppets breathe and shift their weight
-import { P, fielderPos, shotPos } from './scene.js?v=20';
+import { P, fielderPos, shotPos } from './scene.js?v=22';
 
 export const PUPPET_NAMES = ['raju_stance', 'raju_drive', 'raju_pull', 'raju_cut', 'raju_loft', 'raju_sweep', 'raju_block',
   'bunty_stance', 'bunty_run', 'bunty_bowl', 'meera', 'meera2', 'pinky', 'pinky2', 'dadi_out'];

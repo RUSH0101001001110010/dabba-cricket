@@ -103,6 +103,13 @@ button:disabled{opacity:.45}
 #vsVerdict.bat{background:var(--mar)}#vsVerdict.bowl{background:#9cc6ef}
 #help table{margin:6px auto;border-collapse:collapse;font-size:13px;text-align:left}#help td{padding:2px 8px;border-bottom:1px solid #0003}#help td:first-child{font:11px Bungee}
 #sBalls i.br{background:#9cc6ef;font-size:8px}
+#aim,#catchzone{position:absolute;inset:0;touch-action:none}
+.banner{position:absolute;left:50%;top:12%;transform:translateX(-50%);font:clamp(15px,3.4vw,22px) Bungee;color:#fff;-webkit-text-stroke:1px var(--ink);text-shadow:2px 2px 0 var(--ink);text-align:center;white-space:nowrap}
+.banner small,#passTxt small,#reviewTxt small{display:block;font:12px Baloo;-webkit-text-stroke:0;text-shadow:none;margin-top:2px}
+.banner small{color:#fff;text-shadow:1px 1px 0 #000}
+#catchRing{position:absolute;width:120px;height:120px;border:5px solid var(--mar);border-radius:50%;box-shadow:0 0 0 3px var(--ink),inset 0 0 0 3px var(--ink);pointer-events:none;left:50%;top:50%}
+#catchRing.miss{animation:miss .3s}@keyframes miss{0%,100%{border-color:var(--mar)}50%{border-color:var(--red)}}
+.pw button.on{background:var(--ink);color:var(--mar)}.pw button:disabled{opacity:.4}
 </style>
 </head>
 <body>
@@ -121,10 +128,11 @@ button:disabled{opacity:.45}
   <div id="field" class="panel" hidden><h2 id="fieldTitle">BOWLER: SET YOUR FIELD</h2><div style="font-size:13px">Batsman, look away! Tap <span id="fieldN">3</span> places.</div><div class="ground"><div class="strip"></div></div><div class="row"><button id="fieldAuto" class="alt small">RANDOM</button><button id="fieldOk" disabled>DONE</button></div></div>
   <!-- v2.0 dabba reveal -->
   <div id="reveal" class="panel" hidden><h2 id="revTitle">DABBA REVEAL</h2><div id="revSub" style="font-size:14px"></div>
-    <div class="row" style="margin-top:8px"><button id="revGo">READY! COUNT US IN</button><button id="helpBtn" class="alt small">WHAT BEATS WHAT?</button></div></div>
+    <div class="row pw" style="margin-top:6px"><button id="pwBat" class="alt small">⚡ POWER SHOT ×1</button><button id="pwBowl" class="alt small">🔥 TOE-CRUSHER ×1</button></div>
+    <div class="row" style="margin-top:6px"><button id="revGo">READY! COUNT US IN</button><button id="helpBtn" class="alt small">WHAT BEATS WHAT?</button></div></div>
   <div id="help" class="card" hidden><small>WHAT BEATS WHAT · BOWLER'S BALL ← BATTER'S ANSWER</small>
     <table><tr><td>YORKER</td><td>← Drive</td></tr><tr><td>BOUNCER</td><td>← Pull, Cut</td></tr><tr><td>SPIN</td><td>← Sweep</td></tr><tr><td>SLOWER</td><td>← Pull, Loft, Sweep</td></tr><tr><td>WIDE</td><td>← Cut, Loft · Block = free run</td></tr><tr><td>GOOD LENGTH</td><td>← Cut, Loft</td></tr></table>
-    <p style="font-size:12px;margin:4px 0 0">Block is always safe but scores little. Guess what your friend will pick!</p><small class="skip">tap to close</small></div>
+    <p style="font-size:12px;margin:4px 0 0">Block is always safe but scores little. Guess what your friend will pick!<br>⚡ Power shot: your timing counts one grade better. 🔥 Toe-crusher: a faster ball with half the timing window. One each per innings. ☝️ Dadi review: challenge one out per innings. 🔥 3 scoring balls in a row = ON FIRE (easier timing). 😰 3 dots = PRESSURE.</p><small class="skip">tap to close</small></div>
   <!-- roll / read -->
   <div id="rollPanel" class="panel" hidden><h2 id="rollTitle">ROLL BOTH DABBAS</h2><div id="rollSub" style="font-size:14px">Point the phone at both cubes.</div>
     
@@ -137,6 +145,10 @@ button:disabled{opacity:.45}
   <!-- VS reveal, countdown, effects -->
   <div id="vs" hidden><div class="side bat"><img id="vsBat" alt=""><b id="vsBatTxt"></b></div><div class="vsx">VS</div><div class="side bowl"><img id="vsBowl" alt=""><b id="vsBowlTxt"></b></div><div id="vsVerdict" hidden></div></div>
   <div id="count" hidden></div>
+  <div id="aim" hidden><div class="banner" id="aimTxt"></div></div>
+  <div id="pass" class="card" hidden><div id="passTxt" style="font:22px Bungee"></div><small class="skip">tap when ready</small></div>
+  <div id="catchzone" hidden><div id="catchRing"></div><div class="banner" id="catchTxt"></div></div>
+  <div id="reviewCard" class="card" hidden><div style="font-size:40px">☝️</div><div id="reviewTxt" style="font:22px Bungee"></div></div>
   <div id="flash" hidden></div>
   <div id="fx"></div>
   <svg id="crack" hidden viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
@@ -146,7 +158,7 @@ button:disabled{opacity:.45}
   <!-- result -->
   <div id="callout" hidden></div><div id="perfectTag" hidden>PERFECT TIMING!</div>
   <div id="comm" hidden></div>
-  <div id="resultBtns" class="row" hidden><button id="nextBtn" class="small">NEXT ▶</button></div>
+  <div id="resultBtns" class="row" hidden><button id="reviewBtn" class="small blue" hidden>☝️ DADI REVIEW</button><button id="replayBtn" class="small alt" hidden>▶ SLOW-MO</button><button id="nextBtn" class="small">NEXT ▶</button></div>
   <!-- innings break / end -->
   <div id="overlay" hidden><div class="panel" style="position:static;transform:none"><h2 id="ovTitle"></h2><p id="ovTxt" style="margin:4px 0 10px"></p><div class="row"><button id="ovBtn">CONTINUE</button><button id="ovShare" class="blue" hidden>CHALLENGE A FRIEND</button><button id="ovHome" class="alt" hidden>HOME</button></div></div></div>
 
@@ -163,11 +175,11 @@ button:disabled{opacity:.45}
       <label><input type="checkbox" id="luck" style="width:auto"> Luck mode: roll the dabbas instead of choosing</label>
       <p class="row" style="margin-top:12px"><button id="startAR">START AR</button><button id="startNoAR" class="alt">PLAY WITHOUT AR</button></p>
       <p id="homeMsg"></p>
-      <p style="font-size:13px">Print the cubes first: <a href="index.html">home page</a> · version 2.0</p>
+      <p style="font-size:13px">Print the cubes first: <a href="index.html">home page</a> · version 2.2</p>
     </div>
   </div>
 </div>
 <script>window.onerror = (m) => { window.__err = String(m); const e = document.getElementById('homeMsg'); if (e) e.textContent = 'Error: ' + m; };</script>
-<script type="module" src="js/play.js?v=20"></script>
+<script type="module" src="js/play.js?v=22"></script>
 </body>
 </html>

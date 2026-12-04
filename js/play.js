@@ -1,18 +1,33 @@
 // Dabba Cricket: game controller (match flow, UI, AR scene, timing tap, sound + effects)
 import { XRDabba, xrSupported, FACE_NAMES } from './xrar.js?v=20';
-import { Match, SHOTS, DELS, ZONES, MATRIX, VERDICT, COUNTERS, SHOT_ZONES, timingWindows, classifyTap, smartField, randomField, aiDelivery } from './rules.js?v=20';
-import { deliveryPos, deliveryTime, shotPos, addBall, addFielder, addShadow, addTrail, addFallingStumps, ZONE_ANGLE, ease } from './scene.js?v=20';
+import { Match, SHOTS, DELS, ZONES, MATRIX, VERDICT, COUNTERS, SHOT_ZONES, timingWindows, classifyTap, smartField, randomField, aiDelivery } from './rules.js?v=22';
+import { P as PP, deliveryPos, deliveryTime, shotPos, addBall, addFielder, addShadow, addTrail, addFallingStumps, ZONE_ANGLE, ease } from './scene.js?v=22';
 import { line } from './commentary.js?v=20';
-import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=20';
+import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=22';
 import { initAudio, sfx, voice, setMuted, isMuted, ambience } from './sfx.js?v=17';
 
 const $ = s => document.querySelector(s);
 const show = (sel, on = true) => { for (const s of sel.split(',')) $(s.trim()).hidden = !on; };
-const hideAll = () => show('#reveal,#help,#toss,#conds,#field,#rollPanel,#faces,#chips,#tapzone,#callout,#perfectTag,#comm,#resultBtns,#overlay,#hint,#vs,#count,#sticker,#crack,#lvl,#replayTag', false);
+const hideAll = () => show('#aim,#pass,#catchzone,#reviewCard,#replayBtn,#reviewBtn,#reveal,#help,#toss,#conds,#field,#rollPanel,#faces,#chips,#tapzone,#callout,#perfectTag,#comm,#resultBtns,#overlay,#hint,#vs,#count,#sticker,#crack,#lvl,#replayTag', false);
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const opts = { mode: 'vs', lang: 'ro', easy: false, luck: false };
 const DNAME = d => d === 'Wide line' ? 'Wide' : d;   // the face says WIDE
 let aiBowl = -1;   // solo modes: the computer's secret delivery for this ball
+// ---------- v2.1/v2.2 state: powers (once per innings), streaks, bowler aim, catches, AR screen projection ----------
+let pw = { inn: -1 }, aimS = null, ballW = null, ball2d = null, lastPV = null, aimMul = 1, aimGrade = '';
+function powers() {
+  if (pw.inn !== match.innings.length) pw = { inn: match.innings.length, power: 1, crusher: 1, review: 1, usePower: false, useCrusher: false, fire: 0, dots: 0 };
+  return pw;
+}
+function mat4vec(m, v) { const o = [0, 0, 0, 0]; for (let r = 0; r < 4; r++) o[r] = m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * v[3]; return o; }
+function ballScreen() {          // where the ball is on screen, in CSS pixels
+  if (ar && lastPV && ballW) { const c = mat4vec(lastPV.P, mat4vec(lastPV.V, [...ballW, 1])); if (c[3] <= 0) return null;
+    return [(c[0] / c[3] + 1) / 2 * innerWidth, (1 - c[1] / c[3]) / 2 * innerHeight]; }
+  return ball2d;
+}
+// bowler's aim: the target band for each ball, as a fraction of the pitch from the bowler's end
+const AIM_BAND = { Yorker: [0.9, 1.0], Bouncer: [0.38, 0.52], Spin: [0.62, 0.76], Slower: [0.64, 0.78], 'Wide line': [0.68, 0.82], 'Good length': [0.68, 0.82] };
+const aimU = t => 0.3 + 0.7 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t / 1300));
 let match = null, ar = null, faces = null, anim = null, showField = false, view2d = false, phase = 'home', autoTimer = null, dadiAt = 0;
 // the approved three.js characters replace the paper puppets once three.js has loaded (puppets stay as the fallback)
 let cast = null, castList = null, castF = null;
@@ -46,8 +61,9 @@ function wireAR() {
   ar.scene = (F, b) => {
     const now = performance.now();
     if (anim && anim.type === 'delivery' && now >= anim.t0) { const p = deliveryPos(F, anim.del, ease(anim.del, (now - anim.t0) / anim.D)); addShadow(b, F, p); addBall(b, p, F); }
+    if (aimS) drawAimAR(b, F, now);
     if (anim && anim.type === 'shot') {
-      const s = shotProgress(now), at = x => shotPos(F, anim.r, x), p = at(s);
+      const s = shotProgress(now), at = x => shotPos(F, anim.r, x), p = at(s); ballW = p;
       if (anim.r.runs >= 4 || anim.r.out) addTrail(b, F, at, s);
       addShadow(b, F, p); addBall(b, p, F);
       if (anim.r.how === 'bowled' || anim.r.how === 'lbw') addFallingStumps(b, F, Math.min(1, (now - anim.t0) / 700));
@@ -58,6 +74,7 @@ function wireAR() {
     for (const p of castList) { addPuppetShadow(b, F, p); if (!cast) b.sprite(p.name, p.base, p.h, p); }
   };
   ar.afterDraw = (gl, v, layer, vp) => {
+    lastPV = { P: v.projectionMatrix, V: v.transform.inverse.matrix };
     if (!cast || !castList) return;
     try { cast.update(castF, castList, performance.now(), ar.camPos || castF.mid); cast.renderXR(gl, v, layer, vp); }
     catch (e) { console.warn('3D characters failed in AR, back to paper puppets', e); cast = null; gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer); }
@@ -70,6 +87,12 @@ function wireAR() {
   });
 }
 // slow-motion for perfect hits: the first part of the flight plays at half speed
+function aimGeom(F) { const L = F.len / 2, st = L - 0.01, en = -L + 0.03; return u => st + (en - st) * u; }
+function drawAimAR(b, F, now) {
+  const at = aimGeom(F), [a, c] = aimS.band, w = 0.03, h = 0.0016, q = (u0, u1, col, ww = w) => b.quad([PP(F, at(u0), -ww, h), PP(F, at(u0), ww, h), PP(F, at(u1), ww, h), PP(F, at(u1), -ww, h)], col);
+  q(a, c, [0.97, 0.77, 0.12, 0.55]);
+  const u = aimS.stopped != null ? aimS.stopped : aimU(now - aimS.t0); q(u - 0.012, u + 0.012, [0.84, 0.16, 0.16, 0.95], 0.036);
+}
 function shotProgress(now) { const u = Math.min(1, (now - anim.t0) / anim.D); return anim.slow ? (u < 0.5 ? u * 0.5 : 0.25 + (u - 0.5) * 1.5) : u; }
 function chip(sel, v) {
   const el = $(sel), s = el.querySelector('span'); el.classList.remove('ok', 'lock');
@@ -191,8 +214,15 @@ const solo = () => match.mode !== 'vs';
 function beginBall() {
   faces = null; showField = false; anim = null; if (ar) { ar.hideBatStumps = false; ar.paused = true; }
   aiBowl = solo() && !opts.luck ? aiDelivery(match.inn.log, match.over) : -1;
-  if (opts.luck) { startRead(); return; }
-  phase = 'pick'; hideAll(); updateScore(); show('#reveal');
+  if (opts.luck) { powers(); pw.usePower = false; pw.useCrusher = false; aimMul = 1; aimGrade = ''; startRead(); return; }
+  phase = 'pick'; hideAll(); updateScore(); show('#reveal'); powers(); pw.usePower = false; pw.useCrusher = solo() && pw.crusher > 0 && Math.random() < 0.18;
+  aimMul = 1; aimGrade = '';
+  const pb = $('#pwBat'), pc = $('#pwBowl');
+  const paint = () => { pb.textContent = `⚡ POWER SHOT ×${pw.power}`; pb.classList.toggle('on', pw.usePower); pb.disabled = !pw.power;
+    pc.textContent = `🔥 TOE-CRUSHER ×${pw.crusher}`; pc.classList.toggle('on', pw.useCrusher); pc.disabled = !pw.crusher; };
+  pb.onclick = e => { e.stopPropagation(); if (!pw.power) return; pw.usePower = !pw.usePower; sfx.pop(); paint(); };
+  pc.onclick = e => { e.stopPropagation(); if (!pw.crusher) return; pw.useCrusher = !pw.useCrusher; sfx.pop(); paint(); };
+  pc.hidden = solo(); paint();
   const bat = match.names[match.inn.bat].toUpperCase(), bowl = match.names[match.inn.bowl].toUpperCase();
   $('#revTitle').textContent = solo() ? 'PICK YOUR SHOT' : 'DABBA REVEAL';
   $('#revSub').innerHTML = solo() ? `Secretly turn your <b>BAT</b> dabba to the shot you want and cover it with your hand. The computer has already picked its ball…`
@@ -232,11 +262,33 @@ async function onLocked(batFace, bowlFace) {
   show('#vs'); sfx.slam();
   if (!opts.luck) { if (vside === 'bat') { say('READ_BAT'); sfx.crowd(0.6); } else if (vside === 'bowl') { say('READ_BOWL'); sfx.groan(); } }
   await tapOrWait($('#vs'), opts.luck ? 1500 : 2200); show('#vs', false); show('#comm', false);
+  if (!solo()) { await bowlerAim(DELS[bowlFace]); await passPhone(match.names[match.inn.bat]); }
   // 3-2-1, bowler running in
   show('#count'); sfx.heartbeat(3, 0.5);
   for (const n of ['3', '2', '1']) { $('#count').textContent = n; $('#count').classList.remove('go'); await wait(500); }
   show('#count', false);
   startDelivery();
+}
+// ---------- v2.1 bowler's aim: a marker slides along the AR pitch, the bowler taps when it's in the target band ----------
+function bowlerAim(del) {
+  return new Promise(res => {
+    phase = 'aim'; hideAll(); show('#aim,#chips'); aimS = { band: AIM_BAND[del], t0: performance.now(), stopped: null };
+    $('#aimTxt').innerHTML = `${escapeHtml(match.names[match.inn.bowl].toUpperCase())}: AIM YOUR ${escapeHtml(DNAME(del).toUpperCase())}!<small>Tap when the red marker is inside the yellow zone on the pitch</small>`;
+    const zone = $('#aim'); let done = false;
+    const fin = async () => {
+      if (done) return; done = true; zone.removeEventListener('pointerdown', fin);
+      const u = aimU(performance.now() - aimS.t0); aimS.stopped = u; const [a, c] = aimS.band, mid = (a + c) / 2, half = (c - a) / 2, d = Math.abs(u - mid);
+      if (d <= half * 0.45) { aimMul = 0.75; aimGrade = 'ON THE SPOT!'; sfx.slam(); } else if (d <= half) { aimMul = 0.9; aimGrade = 'GOOD AREA'; sfx.pop(); } else { aimMul = 1.3; aimGrade = 'LOOSE BALL!'; sfx.groan(); }
+      $('#aimTxt').innerHTML = `${aimGrade}<small>${aimMul < 1 ? 'Harder to time for the batter' : 'Easier to time for the batter'}</small>`;
+      await wait(1100); aimS = null; show('#aim', false); res();
+    };
+    zone.addEventListener('pointerdown', fin); setTimeout(fin, 5000);
+  });
+}
+function passPhone(name) {
+  phase = 'pass'; hideAll(); $('#passTxt').innerHTML = `PASS THE PHONE!<small>${escapeHtml(name.toUpperCase())}, GET READY TO BAT${pw.useCrusher ? ' · 🔥 TOE-CRUSHER COMING!' : ''}</small>`;
+  show('#pass'); sfx.whoosh(); if (navigator.vibrate) navigator.vibrate([40, 40, 40]);
+  return tapOrWait($('#pass'), 2600).then(() => show('#pass', false));
 }
 function openFaces() {
   const sel = { bat: -1, bowl: -1 };
@@ -253,10 +305,15 @@ $('#manualBtn').onclick = () => { if (ar) ar.paused = true; openFaces(); };
 function startDelivery() {
   phase = 'bowl'; hideAll(); show('#tapzone');
   const del = DELS[faces.bowl], shot = SHOTS[faces.bat];
-  const D = deliveryTime(del) * 1000 * (0.8 + Math.random() * 0.45);          // every ball a different speed
+  powers(); const fire = pw.fire >= 3, pressure = pw.dots >= 3, crush = pw.useCrusher;
+  const D = deliveryTime(del) * 1000 * (0.8 + Math.random() * 0.45) * (crush ? 0.82 : 1);          // every ball a different speed
   const t0 = performance.now() + 400 + Math.random() * 900;                     // the run-up isn't always the same length
   anim = { type: 'delivery', del, shot, D, t0, runStart: performance.now(), arrive: t0 + D, tapped: null, done: false, bounced: false };
-  anim.win = timingWindows(del, match.cond, opts.easy, shot); const k = lvlScale(); anim.win.perfect *= k; anim.win.good *= k;
+  anim.win = timingWindows(del, match.cond, opts.easy, shot);
+  const k = lvlScale() * aimMul * (crush ? 0.55 : 1) * (fire ? 1.25 : 1) * (pressure ? 0.85 : 1); anim.win.perfect *= k; anim.win.good *= k;
+  const tags = [crush && '🔥 TOE-CRUSHER', pw.usePower && '⚡ POWER SHOT', fire && '🔥 ON FIRE', pressure && '😰 PRESSURE', aimGrade && aimGrade !== 'GOOD AREA' && aimGrade].filter(Boolean);
+  if (tags.length) { $('#perfectTag').textContent = tags.join(' · '); show('#perfectTag'); }
+  if (crush) { pw.crusher--; sfx.drumroll(0.5); }
   anim.side = null; anim.down = null;
   $('#meter').hidden = !opts.easy;                                              // v2.0: no bar by default, watch the ball itself
   $('#swipeHelp').textContent = SHOTS[faces.bat] === 'Block' ? 'TAP AS THE BALL ARRIVES' : `SWIPE UP: ${SHOT_ZONES[shot][0].toUpperCase()}  ·  SIDEWAYS: ${SHOT_ZONES[shot][1].toUpperCase()}`;
@@ -292,17 +349,44 @@ $('#tapzone').addEventListener('pointermove', swipeDir);
 $('#tapzone').addEventListener('pointerup', e => { swipeDir(e); if (anim && anim.type === 'delivery' && anim.down && anim.side == null) anim.side = 0; });
 function finishDelivery(dt) {
   anim.done = true;
-  const timing = classifyTap(dt, anim.win);
-  const r = match.playBall(faces.bat, faces.bowl, timing, anim.side ?? 0); r.dt = dt;
+  let timing = classifyTap(dt, anim.win);
+  if (pw.usePower) { pw.power--; timing = timing === 'Good' ? 'Perfect' : timing === 'Perfect' ? 'Perfect' : 'Good'; }   // power shot: one grade better
+  pw.usePower = false; pw.useCrusher = false; show('#perfectTag', false);
+  const r = match.ball(faces.bat, faces.bowl, timing, anim.side ?? 0); r.dt = dt;
   const contact = timing === 'Perfect' || timing === 'Good' || (r.runs > 0 && !r.out);
   if (contact) sfx.bat(timing === 'Perfect'); else if (r.how === 'bowled' || r.how === 'lbw') sfx.stumps(); else sfx.whoosh();
   ch.lastBall = { del: anim.del, D: anim.D, r };
   const slow = timing === 'Perfect' && r.runs >= 4;
-  anim = { type: 'shot', r: r.extra ? { ...r, runs: 0 } : r, t0: performance.now(), D: (r.runs >= 4 ? 1400 : 1000) * (slow ? 1.6 : 1), slow };
+  const disp = r.extra ? { ...r, runs: 0 } : r.chance ? { ...r, runs: 2, cell: 'A' } : r;
+  anim = { type: 'shot', r: disp, t0: performance.now(), D: r.chance ? 1900 : (r.runs >= 4 ? 1400 : 1000) * (slow ? 1.6 : 1), slow };
+  ch.lastBall.disp = disp; ch.lastBall.shotD = anim.D;
   show('#tapzone', false);
-  if (slow) { show('#perfectTag'); flash(); }
+  if (slow) { $('#perfectTag').textContent = 'PERFECT TIMING!'; show('#perfectTag'); flash(); }
   if (r.how === 'bowled' || r.how === 'lbw') { if (ar) ar.hideBatStumps = true; }
-  setTimeout(() => showResult(r), anim.D * 0.85);
+  if (r.chance) { catchGame(r).then(caught => { match.settleCatch(r, caught); ch.lastBall.disp = { ...r }; commitShow(r, 300); }); return; }
+  commitShow(r, anim.D * 0.85);
+}
+function commitShow(r, delay) {
+  match.commit(r); powers();
+  if (!r.extra) { if (r.out) { pw.fire = 0; pw.dots = 0; } else if (r.runs > 0) { pw.fire++; pw.dots = 0; } else { pw.dots++; pw.fire = 0; } }
+  setTimeout(() => showResult(r), delay);
+}
+// ---------- v2.1 find the catch: the fielding player has to tap the ball in the air ----------
+function catchGame(r) {
+  return new Promise(res => {
+    phase = 'catch'; const t0 = performance.now(), D = anim.D * 0.92, fielder = match.names[match.inn.bowl];
+    const ring = $('#catchRing'), txt = $('#catchTxt'); show('#catchzone');
+    txt.innerHTML = solo() ? `CATCH CHANCE AT ${escapeHtml(r.zone.toUpperCase())}!` : `${escapeHtml(fielder.toUpperCase())}: CATCH IT!<small>Tap the ball before it lands</small>`;
+    sfx.drumroll(0.9); let done = false;
+    const end = caught => { if (done) return; done = true; $('#catchzone').removeEventListener('pointerdown', tap); show('#catchzone', false);
+      $('#perfectTag').textContent = caught ? 'TAKEN!' : 'DROPPED!'; show('#perfectTag'); if (caught) sfx.slam(); else sfx.groan(); res(caught); };
+    const tap = e => { const b = ballScreen(); const near = !b || Math.hypot(e.clientX - b[0], e.clientY - b[1]) < 95; if (near) end(true); else { ring.classList.remove('miss'); void ring.offsetWidth; ring.classList.add('miss'); } };
+    if (!solo()) $('#catchzone').addEventListener('pointerdown', tap);
+    else setTimeout(() => end(Math.random() < Math.min(0.85, 0.6 + 0.05 * match.over)), D * (0.55 + Math.random() * 0.35));
+    (function loop() { if (done) return; const b = ballScreen(), k = (performance.now() - t0) / D;
+      if (b) { ring.style.left = b[0] + 'px'; ring.style.top = b[1] + 'px'; ring.style.transform = `translate(-50%,-50%) scale(${1.6 - k * 0.9})`; }
+      if (k >= 1) end(false); else requestAnimationFrame(loop); })();
+  });
 }
 // ---------- result + effects ----------
 function flash() { const f = $('#flash'); f.hidden = true; void f.offsetWidth; f.hidden = false; setTimeout(() => f.hidden = true, 400); }
@@ -325,7 +409,7 @@ function showResult(r) {
   phase = 'result'; showField = true; updateScore(); show('#perfectTag', false); $('#perfectTag').textContent = 'PERFECT TIMING!';
   const C = CALL[opts.lang] || CALL.ro;
   const big = r.out ? (r.how === 'window' ? C.window : r.how === 'bowled' ? C.bowled : r.how === 'lbw' ? C.lbw : C.catch)
-            : r.extra ? C.wide : r.runs === 6 ? C.six : r.runs === 4 ? C.four : r.runs === 0 ? C.dot : C.run(r.runs);
+            : r.extra ? C.wide : r.dropped ? C.drop : r.runs === 6 ? C.six : r.runs === 4 ? C.four : r.runs === 0 ? C.dot : C.run(r.runs);
   const c = $('#callout'); c.textContent = big; c.classList.toggle('out', r.out); c.hidden = true; void c.offsetWidth; c.hidden = false;
   // feel
   if (r.runs === 6) { petals(36); sfx.six(); sfx.crowd(1.4); flash(); }
@@ -341,10 +425,37 @@ function showResult(r) {
     else if ([25, 50, 100].some(m => R >= m && R - r.runs < m)) { $('#perfectTag').textContent = R >= 100 ? 'HUNDRED!' : R >= 50 ? 'FIFTY!' : '25 UP!'; show('#perfectTag'); sfx.fanfare(); }
   }
   $('#comm').innerHTML += `<div style="font:12px Bungee;color:#F7C51E;margin-top:3px">${r.shot.toUpperCase()} vs ${DNAME(r.delivery).toUpperCase()} · ${r.extra ? 'WIDE, BOWL AGAIN' : r.timing.toUpperCase()}${r.dt != null && Math.abs(r.dt) < 2000 ? ` (${r.dt > 0 ? '+' : ''}${Math.round(r.dt)} ms)` : r.dt == null ? ' (NO SHOT)' : ''}${r.fielded ? ' · FIELDER AT ' + r.zone.toUpperCase() : ''}</div>`;
-  show('#resultBtns');
-  // move on automatically (tap anywhere to go now)
-  clearTimeout(autoTimer); autoTimer = setTimeout(next, r.out || r.runs >= 4 ? 3800 : 2800);
+  if (pw.fire === 3 && r.runs > 0 && !r.extra) { $('#perfectTag').textContent = '🔥 ON FIRE! TIMING GETS EASIER'; show('#perfectTag'); sfx.fanfare(); }
+  else if (pw.dots === 3 && !r.out) { $('#perfectTag').textContent = '😰 PRESSURE! TIMING GETS HARDER'; show('#perfectTag'); }
+  lastResult = r; resultButtons(r);
 }
+let lastResult = null;
+function resultButtons(r) {
+  const canReview = r.out && r.how !== 'window' && !r.overturned && pw.review > 0;
+  show('#reviewBtn', canReview); if (canReview) $('#reviewBtn').textContent = `☝️ DADI REVIEW ×${pw.review}`;
+  show('#replayBtn', !!(r.runs >= 4 || r.out || r.caughtTry || r.overturned));
+  show('#resultBtns');
+  clearTimeout(autoTimer); autoTimer = setTimeout(next, canReview ? 7000 : r.out || r.runs >= 4 ? 4200 : 2800);   // move on automatically (tap anywhere to go now)
+}
+// ---------- v2.2 Dadi's review: once per innings the batting side can challenge an out ----------
+$('#reviewBtn').onclick = async e => {
+  e.stopPropagation(); const r = lastResult; if (!r || phase !== 'result' || !pw.review) return;
+  clearTimeout(autoTimer); pw.review--; phase = 'review'; show('#resultBtns,#callout,#sticker,#comm', false);
+  $('#reviewTxt').innerHTML = 'DADI IS CHECKING…<small>☝️ the umpire\'s final word</small>'; show('#reviewCard'); sfx.drumroll(1.6); sfx.heartbeat(3, 0.5);
+  await wait(2000);
+  const p = r.how === 'caught' ? 0.3 : r.timing === 'Early' || Math.abs(r.dt || 999) < 200 ? 0.5 : 0.4, ok = Math.random() < p;
+  if (ok) { match.overturn(r); $('#reviewTxt').innerHTML = 'NOT OUT!<small>Dadi has spoken. Keep batting!</small>'; sfx.crowd(1.3); petals(24); say('NOT_OUT'); if (ar) ar.hideBatStumps = false; dadiAt = 0; }
+  else { $('#reviewTxt').innerHTML = 'OUT STANDS!<small>Chalo, bahar!</small>'; sfx.groan(); say('OUT_CALL'); }
+  updateScore(); await wait(1600); show('#reviewCard', false);
+  phase = 'result'; resultButtons({ ...r, overturned: true });
+};
+// ---------- v2.2 slow-motion replay you can walk around in AR ----------
+$('#replayBtn').onclick = async e => {
+  e.stopPropagation(); if (phase !== 'result' || !ch.lastBall) return; clearTimeout(autoTimer);
+  $('#replayTag').innerHTML = ar ? '<i></i>REPLAY · WALK AROUND THE TABLE' : '<i></i>REPLAY · SLOW-MO';
+  const keep = [...document.querySelectorAll('#callout,#comm,#sticker,#crack,#perfectTag')].filter(n => !n.hidden);
+  await replay(2.4); keep.forEach(n => n.hidden = false); phase = 'result'; resultButtons(lastResult);
+};
 function next() {
   if (phase !== 'result') return; clearTimeout(autoTimer);
   anim = null; showField = false; dadiAt = 0; show('#callout,#comm,#resultBtns,#sticker,#crack,#perfectTag', false); if (ar) ar.hideBatStumps = false;
@@ -389,7 +500,8 @@ function updateScore() {
   // this over, ball by ball
   const ol = overLog(I);
   $('#sBalls').innerHTML = ol.list.map(ballChip).join('') + '<i class="e"></i>'.repeat(Math.max(0, 6 - ol.legal));
-  $('#sCond').textContent = `${PITCH_NAME[match.cond.pitch]} · ${match.cond.light === 'Floodlights' ? 'DAY-NIGHT' : 'DAY'} · ${I.wickets - I.wkts} WKT${I.wickets - I.wkts === 1 ? '' : 'S'} LEFT`;
+  powers(); const st = pw.fire >= 3 ? ' · 🔥 ON FIRE' : pw.dots >= 3 ? ' · 😰 PRESSURE' : '';
+  $('#sCond').textContent = `${PITCH_NAME[match.cond.pitch]} · ${match.cond.light === 'Floodlights' ? 'DAY-NIGHT' : 'DAY'} · ${I.wickets - I.wkts} WKT${I.wickets - I.wkts === 1 ? '' : 'S'} LEFT${st}`;
 }
 function scoreChallenge() {
   const I = match.inn, R = I.runs, B = ch.best.runs;
@@ -403,15 +515,15 @@ function scoreChallenge() {
   $('#sCond').textContent = `LEVEL ${match.over + 1} · ${match.fielders} FIELDERS${ch.streak >= 2 ? ` · STREAK ${ch.streak}` : ''}`;
 }
 // ---------- challenge end: instant replay, best score, share ----------
-async function replay() {
+async function replay(slowK = 1.6) {
   const L = ch.lastBall; if (!L) return;
   phase = 'replay'; hideAll(); show('#replayTag'); showField = true; if (ar) ar.hideBatStumps = false;
-  const D = L.D * 1.6, t0 = performance.now() + 900; dadiAt = 0;
+  const D = L.D * slowK, t0 = performance.now() + 900; dadiAt = 0;
   anim = { type: 'delivery', del: L.del, shot: L.r.shot, D, t0, runStart: performance.now(), arrive: t0 + D, done: true, tapAt: t0 + D - 60 }; setTimeout(() => sfx.whoosh(), 900);
   await wait(900 + D);
-  const r = L.r; anim = { type: 'shot', r, t0: performance.now(), D: 1800, slow: false };
+  const r = L.r; anim = { type: 'shot', r: L.disp || r, t0: performance.now(), D: (L.shotD || 1200) * slowK, slow: false };
   if (r.how === 'bowled' || r.how === 'lbw') { if (ar) ar.hideBatStumps = true; sfx.stumps(); } else if (r.how === 'window') sfx.glass(); else sfx.bat(false);
-  dadiAt = performance.now() + 1000; await wait(2200); show('#replayTag', false);
+  dadiAt = r.out ? performance.now() + 1000 : 0; await wait((L.shotD || 1200) * slowK + 500); show('#replayTag', false);
 }
 async function challengeEnd() {
   await replay();
@@ -452,9 +564,9 @@ async function shareCard() {
 $('#ovShare').onclick = () => shareCard();
 // Indian TV / gully words for the big result text, per commentary language
 const CALL = {
-  ro: { wide: 'WIDE! +1', six: 'CHHAKKA!', four: 'CHAUKA!', catch: 'CATCH OUT!', bowled: 'CLEAN BOWLED!', lbw: 'LBW OUT!', window: 'KHIDKI TOOTI! OUT!', dot: 'DOT BALL', run: n => `${n} RUN${n > 1 ? 'S' : ''}` },
-  en: { wide: 'WIDE! +1', six: 'SIX!', four: 'FOUR!', catch: 'CATCH OUT!', bowled: 'CLEAN BOWLED!', lbw: 'LBW OUT!', window: 'WINDOW BROKEN! OUT!', dot: 'DOT BALL', run: n => `${n} RUN${n > 1 ? 'S' : ''}` },
-  hi: { wide: 'वाइड! +1', six: 'छक्का!', four: 'चौका!', catch: 'कैच आउट!', bowled: 'क्लीन बोल्ड!', lbw: 'LBW आउट!', window: 'खिड़की टूटी! आउट!', dot: 'डॉट बॉल', run: n => `${n} रन` },
+  ro: { drop: 'CATCH TAPKA! 1 RUN', wide: 'WIDE! +1', six: 'CHHAKKA!', four: 'CHAUKA!', catch: 'CATCH OUT!', bowled: 'CLEAN BOWLED!', lbw: 'LBW OUT!', window: 'KHIDKI TOOTI! OUT!', dot: 'DOT BALL', run: n => `${n} RUN${n > 1 ? 'S' : ''}` },
+  en: { drop: 'DROPPED! 1 RUN', wide: 'WIDE! +1', six: 'SIX!', four: 'FOUR!', catch: 'CATCH OUT!', bowled: 'CLEAN BOWLED!', lbw: 'LBW OUT!', window: 'WINDOW BROKEN! OUT!', dot: 'DOT BALL', run: n => `${n} RUN${n > 1 ? 'S' : ''}` },
+  hi: { drop: 'कैच छूटा! 1 रन', wide: 'वाइड! +1', six: 'छक्का!', four: 'चौका!', catch: 'कैच आउट!', bowled: 'क्लीन बोल्ड!', lbw: 'LBW आउट!', window: 'खिड़की टूटी! आउट!', dot: 'डॉट बॉल', run: n => `${n} रन` },
 };
 const PITCH_NAME = { Dusty: 'DRY TURNER', Green: 'GREEN TOP', Flat: 'FLAT TRACK' };
 
@@ -490,6 +602,10 @@ function draw2d() {
   let p = null, trail = [];
   if (anim && anim.type === 'delivery' && now >= anim.t0) p = deliveryPos(F2, anim.del, ease(anim.del, (now - anim.t0) / anim.D));
   if (anim && anim.type === 'shot') { const s = shotProgress(now); p = shotPos(F2, anim.r, s); if (anim.r.runs >= 4 || anim.r.out) for (let k = 1; k <= 6; k++) if (s - k * 0.03 > 0) trail.push(shotPos(F2, anim.r, s - k * 0.03)); }
+  ball2d = null; if (p) { const [bx, by] = pr(p), rc = c.getBoundingClientRect(); ball2d = [bx + rc.left, by + rc.top]; }
+  if (aimS) { const at = aimGeom(F2), [a, b2] = aimS.band, w = 0.03, u = aimS.stopped != null ? aimS.stopped : aimU(now - aimS.t0);
+    const poly = (u0, u1, ww, col) => { const q = [[at(u0), -ww, 0], [at(u0), ww, 0], [at(u1), ww, 0], [at(u1), -ww, 0]].map(pr); g.fillStyle = col; g.beginPath(); q.forEach((pt, i) => i ? g.lineTo(...pt) : g.moveTo(...pt)); g.closePath(); g.fill(); };
+    poly(a, b2, w, 'rgba(247,197,30,.6)'); poly(u - 0.012, u + 0.012, 0.036, 'rgba(214,40,40,.95)'); }
   trail.forEach((t, i) => { const [x, y] = pr(t); g.fillStyle = `rgba(247,197,30,${0.5 - i * 0.07})`; g.beginPath(); g.arc(x, y, 6 - i * 0.7, 0, 7); g.fill(); });
   if (p) { const sh = pr([p[0], p[1], 0]); g.fillStyle = '#0005'; g.beginPath(); g.ellipse(sh[0], sh[1], 7, 4, 0, 0, 7); g.fill();
     const [x, y] = pr(p); g.fillStyle = '#6cc63f'; g.strokeStyle = '#2B2B2B'; g.lineWidth = 2; g.beginPath(); g.arc(x, y, 7, 0, 7); g.fill(); g.stroke(); }

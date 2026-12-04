@@ -54,7 +54,7 @@ export function resolve(shot, delivery, timing, field, ground = 'gully', side = 
   const cell = MATRIX[shot][DELS.indexOf(delivery)], zone = side == null ? SHOT_ZONE[shot] : SHOT_ZONES[shot][side], fielded = !!zone && field.has(zone);
   const gullyWindow = GROUNDS[ground].window;
   let runs = 0, out = false, how = null;
-  let extra = false;
+  let extra = false, chance = false;   // chance = a catch is on: the fielding player has to take it (v2.1)
   if (cell === 'H') runs = { Perfect: 6, Good: 4, Early: 2, Late: 1 }[timing];
   else if (cell === 'X') { runs = 1; extra = true; }
   else if (cell[0] === 'G') {
@@ -63,16 +63,16 @@ export function resolve(shot, delivery, timing, field, ground = 'gully', side = 
     if (timing !== 'Perfect' && fielded) runs = runs === 4 ? 2 : runs === 2 ? 1 : runs;
   } else if (cell === 'A') {
     if (timing === 'Perfect') runs = 6;
-    else if (timing === 'Good') { if (fielded) { out = true; how = 'caught'; } else runs = 4; }
-    else if (timing === 'Early') { if (fielded) { out = true; how = 'caught'; } else runs = 2; }   // mistimed early = skied to the fielder
+    else if (timing === 'Good') { if (fielded) chance = true; else runs = 4; }
+    else if (timing === 'Early') { if (fielded) chance = true; else runs = 2; }   // mistimed early = skied to the fielder
     else if (gullyWindow && (shot === 'Pull' || shot === 'Loft')) { out = true; how = 'window'; }
-    else if (fielded) { out = true; how = 'caught'; } else runs = 1;
+    else if (fielded) chance = true; else runs = 1;
   } else if (cell === 'E') { ({ runs, out } = { Perfect: { runs: 2, out: false }, Good: { runs: 1, out: false }, Early: { runs: 0, out: false }, Late: { runs: 0, out: true } }[timing]); if (out) how = 'caught behind'; }
   else if (cell === 'D') runs = timing === 'Perfect' ? 1 : 0;
   else if (cell === 'W') { ({ runs, out } = { Perfect: { runs: 1, out: false }, Good: { runs: 0, out: false }, Early: { runs: 0, out: false }, Late: { runs: 0, out: true } }[timing]); if (out) how = delivery === 'Yorker' || delivery === 'Spin' ? 'bowled' : 'lbw'; }   // beaten: late = out
   const key = out ? (how === 'window' ? 'OUT_WINDOW' : how === 'caught' || how === 'caught behind' ? 'OUT_CAUGHT' : 'OUT_BOWLED')
             : extra ? 'WIDE' : runs === 6 ? 'SIX' : runs === 4 ? 'FOUR' : runs === 2 ? 'DOUBLE' : runs === 1 ? 'SINGLE' : 'DOT';
-  return { runs, out, how, cell, zone, fielded, key, shot, delivery, timing, extra, side };
+  return { runs, out, how, cell, zone, fielded, key: chance ? 'CHANCE' : key, shot, delivery, timing, extra, side, chance };
 }
 
 const rnd = a => a[Math.floor(Math.random() * a.length)];
@@ -119,13 +119,32 @@ export class Match {
   setField(zones) { this.inn.field = new Set(zones); this.phase = 'roll'; }
   autoField() { this.setField(randomField(this.fielders)); }
   useReroll(side) { if (this.inn.rerolls[side] > 0) { this.inn.rerolls[side]--; return true; } return false; }
-  playBall(shotIdx, delIdx, timing, side = null) {
-    const I = this.inn, r = resolve(SHOTS[shotIdx], DELS[delIdx], timing, I.field, this.ground, side);
+  // v2.1: ball() works the ball out without scoring it, so a catch or a review can change it; commit() scores it
+  playBall(shotIdx, delIdx, timing, side = null) { const r = this.ball(shotIdx, delIdx, timing, side); if (r.chance) this.settleCatch(r, Math.random() < 0.6); return this.commit(r); }
+  ball(shotIdx, delIdx, timing, side = null) { return resolve(SHOTS[shotIdx], DELS[delIdx], timing, this.inn.field, this.ground, side); }
+  settleCatch(r, caught) {
+    r.chance = false; r.caughtTry = true;
+    if (caught) { r.out = true; r.how = 'caught'; r.runs = 0; r.key = 'OUT_CAUGHT'; } else { r.dropped = true; r.runs = 1; r.key = 'SINGLE'; }
+    return r;
+  }
+  commit(r) {
+    const I = this.inn; this._snap = { winner: this.winner, sup: this.super };
     I.runs += r.runs; if (r.out) I.wkts++; if (!r.extra) I.balls++; I.log.push(r);   // a wide is bowled again
     r.overBall = `${Math.floor(Math.max(0, I.balls - 1) / 6)}.${(Math.max(0, I.balls - 1) % 6) + 1}`;
     r.inningsOver = I.wkts >= I.wickets || I.balls >= I.overs * 6 || (I.target != null && I.runs >= I.target);
     r.overDone = !r.inningsOver && !r.extra && I.balls % 6 === 0;
     if (r.overDone) I.rerolls = { bat: 1, bowl: 1 };
+    this.phase = r.inningsOver ? 'inningsEnd' : r.overDone ? 'field' : 'roll';
+    if (r.inningsOver) this.endInnings();
+    return r;
+  }
+  // Dadi's review: the last out is overturned (only before the next ball)
+  overturn(r) {
+    const I = this.inn; if (!r.out) return r;
+    I.wkts--; r.out = false; r.how = null; r.key = 'NOT_OUT'; r.overturned = true;
+    this.winner = this._snap ? this._snap.winner : null; this.super = this._snap ? this._snap.sup : false;
+    r.inningsOver = I.balls >= I.overs * 6 || (I.target != null && I.runs >= I.target);
+    r.overDone = !r.inningsOver && !r.extra && I.balls % 6 === 0;
     this.phase = r.inningsOver ? 'inningsEnd' : r.overDone ? 'field' : 'roll';
     if (r.inningsOver) this.endInnings();
     return r;
