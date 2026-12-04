@@ -391,10 +391,11 @@ export class Cast {
     const st = ch.st, t = now / 1000, breathe = R3(.03 * Math.sin(now / 600 + (st.seed ??= Math.random() * 6)));
     if (p.id === 'bat') {
       const shot = p.name !== 'raju_stance' ? p.name.slice(5) : null, key = shot && shot[0].toUpperCase() + shot.slice(1);
-      if (key !== st.shot) { st.shot = key; st.at = now; }
-      let P = mix(STANCE, STANCE, 0); P.chest = [STANCE.chest[0] + breathe[0], STANCE.chest[1], 0];
-      if (key && SHOT[key]) P = keys(SHOT[key], cl((now - st.at) / 650));
       const g = window.__game ? window.__game() : null, a = g && g.anim;
+      if (key !== st.shot) { st.shot = key; st.at = now; }
+      const anc = a && a.type === 'shot' ? (a.swing ?? a.t0 - 150) : a && a.type === 'delivery' && a.tapAt ? a.tapAt - 180 : st.at;   // swing start
+      let P = mix(STANCE, STANCE, 0); P.chest = [STANCE.chest[0] + breathe[0], STANCE.chest[1], 0];
+      if (key && SHOT[key]) P = keys(SHOT[key], cl((now - anc) / 650));
       if (a && a.type === 'shot' && a.r) {
         const e = now - a.t0;
         if (a.r.out && e > 650) P = mix(P, SLUMP, sm(cl((e - 650) / 600)));
@@ -402,7 +403,7 @@ export class Cast {
       } else if (a && a.type === 'delivery' && !key) { const u = (now - a.t0) / a.D; if (u > 0.4) P = mix(P, BACK, .45 * sm(cl((u - .4) / .5))); }
       apply(ch, P);
     } else if (p.id === 'bowl') {
-      if (p.name === 'bunty_bowl') { if (!st.bowlAt) st.bowlAt = now; apply(ch, keys(BOWL, cl((now - st.bowlAt) / 560))); return; }
+      if (p.name === 'bunty_bowl') { const g = window.__game ? window.__game() : null, a = g && g.anim; if (!st.bowlAt) st.bowlAt = now; const ba = a && a.type === 'delivery' ? a.t0 : st.bowlAt; apply(ch, keys(BOWL, cl((now - ba) / 560))); return; }
       st.bowlAt = 0;
       const k = cl(st.speed / 0.12);
       st.ph = (st.ph || 0) + st.speed * dt / 0.011 * Math.PI;

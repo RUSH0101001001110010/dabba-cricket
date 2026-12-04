@@ -66,6 +66,13 @@ export const sfx = {
   four() { if (ok()) sample('dhol4'); },
   six() { if (!ok() || sample('dhol6')) return; this.fanfare(); },
   cooker() { if (ok()) sample('cooker'); },
+  tick(urgent = false) { if (!ok()) return; tone(now(), 0.06, { freq: urgent ? 1760 : 1320, type: 'square', gain: urgent ? 0.16 : 0.1, attack: 0.002 }); },   // timer warning
+  timeUp() { if (!ok()) return; const t = now();                                     // sharp, quick "time's up / take the phone" alarm
+    tone(t, 0.09, { freq: 2093, type: 'square', gain: 0.32, attack: 0.001 }); tone(t + 0.11, 0.09, { freq: 2093, type: 'square', gain: 0.32, attack: 0.001 });
+    tone(t + 0.22, 0.22, { freq: 2637, to: 2400, type: 'square', gain: 0.3, attack: 0.001 }); noise(t, 0.05, { type: 'highpass', freq: 4000, gain: 0.25, release: 0.05 }); },
+  rewind(dur = 0.9) { if (!ok()) return; const t = now();                            // tape spinning backwards
+    tone(t, dur, { freq: 300, to: 2400, type: 'sawtooth', gain: 0.07, attack: 0.05 }); const n = noise(t, dur, { freq: 800, q: 3, gain: 0.18, attack: 0.05, release: dur });
+    n.f.frequency.exponentialRampToValueAtTime(5000, t + dur); for (let x = 0; x < dur; x += 0.07) tone(t + x, 0.03, { freq: 3000, type: 'square', gain: 0.025 }); },
   pop() { if (!ok()) return; tone(now(), 0.08, { freq: 900, to: 1400, gain: 0.15 }); },
   fanfare() { if (!ok() || sample('win')) return; const t = now(); [523, 659, 784, 1046].forEach((f, i) => tone(t + i * 0.12, 0.3, { freq: f, type: 'square', gain: 0.08 })); },
 };

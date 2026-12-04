@@ -110,6 +110,12 @@ button:disabled{opacity:.45}
 #catchRing{position:absolute;width:120px;height:120px;border:5px solid var(--mar);border-radius:50%;box-shadow:0 0 0 3px var(--ink),inset 0 0 0 3px var(--ink);pointer-events:none;left:50%;top:50%}
 #catchRing.miss{animation:miss .3s}@keyframes miss{0%,100%{border-color:var(--mar)}50%{border-color:var(--red)}}
 .pw button.on{background:var(--ink);color:var(--mar)}.pw button:disabled{opacity:.4}
+#aimBar{position:absolute;left:50%;transform:translateX(-50%);bottom:24px;width:min(70vw,440px);height:26px;border:3px solid var(--ink);border-radius:14px;background:#ffffffd0;overflow:hidden;box-shadow:3px 3px 0 var(--ink)}
+#aimBar i{position:absolute;left:0;top:0;bottom:0;width:100%;background:var(--blu)}
+#aimBar b{position:absolute;inset:0;display:grid;place-items:center;font:13px Bungee;color:#fff;-webkit-text-stroke:.8px var(--ink);z-index:1;letter-spacing:1px}
+#aimBar.hurry{animation:hurry .5s infinite alternate}@keyframes hurry{0%{transform:translateX(-50%) scale(1)}100%{transform:translateX(-50%) scale(1.06)}}
+#rewindFx{position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,#ffffff14 0 2px,transparent 2px 5px),linear-gradient(#1f6fb233,#1f6fb233);animation:vhs .12s steps(2) infinite}
+@keyframes vhs{0%{transform:translateY(0)}100%{transform:translateY(3px)}}
 </style>
 </head>
 <body>
@@ -145,7 +151,7 @@ button:disabled{opacity:.45}
   <!-- VS reveal, countdown, effects -->
   <div id="vs" hidden><div class="side bat"><img id="vsBat" alt=""><b id="vsBatTxt"></b></div><div class="vsx">VS</div><div class="side bowl"><img id="vsBowl" alt=""><b id="vsBowlTxt"></b></div><div id="vsVerdict" hidden></div></div>
   <div id="count" hidden></div>
-  <div id="aim" hidden><div class="banner" id="aimTxt"></div></div>
+  <div id="aim" hidden><div class="banner" id="aimTxt"></div><div id="aimBar"><b id="aimBarTxt">TIME LEFT 8s</b><i></i></div></div>
   <div id="pass" class="card" hidden><div id="passTxt" style="font:22px Bungee"></div><small class="skip">tap when ready</small></div>
   <div id="catchzone" hidden><div id="catchRing"></div><div class="banner" id="catchTxt"></div></div>
   <div id="reviewCard" class="card" hidden><div style="font-size:40px">☝️</div><div id="reviewTxt" style="font:22px Bungee"></div></div>
@@ -153,6 +159,7 @@ button:disabled{opacity:.45}
   <div id="fx"></div>
   <svg id="crack" hidden viewBox="0 0 100 100" preserveAspectRatio="none"></svg>
   <div id="lvl" class="card" hidden><small id="lvlSmall"></small><div id="lvlTxt"></div><p id="lvlEff"></p><small class="skip">tap to continue</small></div>
+  <div id="rewindFx" hidden></div>
   <div id="replayTag" hidden><i></i>REPLAY · SLOW-MO</div>
   <div id="sticker" hidden>☝️<span>OUT!</span><small>— Dadi</small></div>
   <!-- result -->
@@ -175,11 +182,11 @@ button:disabled{opacity:.45}
       <label><input type="checkbox" id="luck" style="width:auto"> Luck mode: roll the dabbas instead of choosing</label>
       <p class="row" style="margin-top:12px"><button id="startAR">START AR</button><button id="startNoAR" class="alt">PLAY WITHOUT AR</button></p>
       <p id="homeMsg"></p>
-      <p style="font-size:13px">Print the cubes first: <a href="index.html">home page</a> · version 2.2</p>
+      <p style="font-size:13px">Print the cubes first: <a href="index.html">home page</a> · version 2.3</p>
     </div>
   </div>
 </div>
 <script>window.onerror = (m) => { window.__err = String(m); const e = document.getElementById('homeMsg'); if (e) e.textContent = 'Error: ' + m; };</script>
-<script type="module" src="js/play.js?v=22"></script>
+<script type="module" src="js/play.js?v=23"></script>
 </body>
 </html>

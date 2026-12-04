@@ -38,7 +38,8 @@ function follow(st, key, target, w, dt) {                  // smooth chase of a 
 function flip(st, name, now, ms = 110) {
   if (!st.name) { st.name = name; st.prev = name; st.at = -1e9; }
   if (name !== st.name) { st.prev = st.name; st.name = name; st.at = now; }
-  const t = (now - st.at) / ms;
+  if (now < st.at) st.at = now - ms;   // the clock went backwards (replay rewind): no flip
+  const t = Math.min(1, (now - st.at) / ms);
   if (t >= 1) return { name: st.name, sx: 1 };
   return t < 0.5 ? { name: st.prev, sx: Math.max(0.08, 1 - t * 2) } : { name: st.name, sx: Math.max(0.08, (t - 0.5) * 2) };
 }
@@ -59,13 +60,12 @@ export function puppetList(F, s) {
     let pose = 'raju_stance', tiltT = Math.sin(now / 1300) * 0.02, syT = 1 + 0.012 * Math.sin(now / 600), lift = 0, bend = 0.0015 * Math.sin(now / 900);
     if (a && a.type === 'delivery') {
       const u = (now - a.t0) / a.D;
-      if (a.tapAt && !st.swingAt) st.swingAt = a.tapAt;
-      if (!a.tapAt) st.swingAt = 0;
+      st.swingAt = a.tapAt && now >= a.tapAt - 180 ? a.tapAt - 180 : 0;
       if (st.swingAt && a.shot) { pose = 'raju_' + a.shot.toLowerCase(); }
       else if (u > 0.45) { const k = smooth(clamp((u - 0.45) / 0.5, 0, 1)); tiltT = -0.13 * k; syT = 1 - 0.035 * k; }   // backlift + crouch
     } else if (a && a.type === 'shot' && a.r) {
       const r = a.r; pose = 'raju_' + r.shot.toLowerCase();
-      if (!st.swingAt || st.swingAt < a.t0 - 3000) st.swingAt = a.t0;
+      st.swingAt = a.swing ?? a.t0;
       const e = now - a.t0;
       if (r.out && e > 650) { const k = smooth(clamp((e - 650) / 700, 0, 1)); tiltT = 0.42 * k; syT = 1 - 0.06 * k; }   // out: slumps
       if (r.runs >= 4 && e > 850) { const ph = (e - 850) / 170; lift = 0.007 * Math.abs(Math.sin(ph)); syT = 1 + 0.04 * Math.sin(ph * 2); }  // boundary: hops

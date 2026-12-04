@@ -3,8 +3,8 @@ import { XRDabba, xrSupported, FACE_NAMES } from './xrar.js?v=20';
 import { Match, SHOTS, DELS, ZONES, MATRIX, VERDICT, COUNTERS, SHOT_ZONES, timingWindows, classifyTap, smartField, randomField, aiDelivery } from './rules.js?v=22';
 import { P as PP, deliveryPos, deliveryTime, shotPos, addBall, addFielder, addShadow, addTrail, addFallingStumps, ZONE_ANGLE, ease } from './scene.js?v=22';
 import { line } from './commentary.js?v=20';
-import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=22';
-import { initAudio, sfx, voice, setMuted, isMuted, ambience } from './sfx.js?v=17';
+import { puppetList, puppetUrls, PUPPET_NAMES, addPuppetShadow } from './puppets.js?v=23';
+import { initAudio, sfx, voice, setMuted, isMuted, ambience } from './sfx.js?v=23';
 
 const $ = s => document.querySelector(s);
 const show = (sel, on = true) => { for (const s of sel.split(',')) $(s.trim()).hidden = !on; };
@@ -31,9 +31,12 @@ const aimU = t => 0.3 + 0.7 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t / 1300));
 let match = null, ar = null, faces = null, anim = null, showField = false, view2d = false, phase = 'home', autoTimer = null, dadiAt = 0;
 // the approved three.js characters replace the paper puppets once three.js has loaded (puppets stay as the fallback)
 let cast = null, castList = null, castF = null;
-import('./chars3js.js?v=1').then(m => { cast = new m.Cast(); }).catch(e => console.warn('3D characters unavailable, using paper puppets', e));
+import('./chars3js.js?v=23').then(m => { cast = new m.Cast(); }).catch(e => console.warn('3D characters unavailable, using paper puppets', e));
 const pupImg = {}; for (const [n, u] of Object.entries(puppetUrls())) { const i = new Image(); i.src = u; pupImg[n] = i; }
-const pstate = () => ({ now: performance.now(), anim, field: match && match.inn ? [...match.inn.field] : [], fielders: !!match && match.inn && (showField || (match.mode !== 'vs' && phase !== 'field')), dadiAt });
+// v2.3 scene clock: normally real time; during a replay it runs slow (or backwards for the rewind), characters included
+let vclock = null;
+const tNow = () => vclock ? vclock.t0 + (performance.now() - vclock.r0) * vclock.k : performance.now();
+const pstate = () => ({ now: tNow(), anim, field: match && match.inn ? [...match.inn.field] : [], fielders: !!match && match.inn && (showField || (match.mode !== 'vs' && phase !== 'field')), dadiAt });
 // ---------- Gully Challenge: best score (kept on this phone) ----------
 const ch = { best: { runs: 0, balls: 0, name: '' }, beat: false, streak: 0, bestStreak: 0, lastBall: null, hot: [] };
 try { const b = JSON.parse(localStorage.getItem('dabba_best') || 'null'); if (b && b.runs >= 0) ch.best = b; } catch (e) {}
@@ -59,7 +62,7 @@ function goHome() { clearTimeout(autoTimer); if (ar) { try { ar.end(); } catch (
 // ---------- AR wiring ----------
 function wireAR() {
   ar.scene = (F, b) => {
-    const now = performance.now();
+    const now = tNow();
     if (anim && anim.type === 'delivery' && now >= anim.t0) { const p = deliveryPos(F, anim.del, ease(anim.del, (now - anim.t0) / anim.D)); addShadow(b, F, p); addBall(b, p, F); }
     if (aimS) drawAimAR(b, F, now);
     if (anim && anim.type === 'shot') {
@@ -76,7 +79,7 @@ function wireAR() {
   ar.afterDraw = (gl, v, layer, vp) => {
     lastPV = { P: v.projectionMatrix, V: v.transform.inverse.matrix };
     if (!cast || !castList) return;
-    try { cast.update(castF, castList, performance.now(), ar.camPos || castF.mid); cast.renderXR(gl, v, layer, vp); }
+    try { cast.update(castF, castList, tNow(), ar.camPos || castF.mid); cast.renderXR(gl, v, layer, vp); }
     catch (e) { console.warn('3D characters failed in AR, back to paper puppets', e); cast = null; gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer); }
   };
   ar.on(e => {
@@ -272,17 +275,24 @@ async function onLocked(batFace, bowlFace) {
 // ---------- v2.1 bowler's aim: a marker slides along the AR pitch, the bowler taps when it's in the target band ----------
 function bowlerAim(del) {
   return new Promise(res => {
-    phase = 'aim'; hideAll(); show('#aim,#chips'); aimS = { band: AIM_BAND[del], t0: performance.now(), stopped: null };
+    phase = 'aim'; hideAll(); show('#aim'); aimS = { band: AIM_BAND[del], t0: performance.now(), stopped: null };
     $('#aimTxt').innerHTML = `${escapeHtml(match.names[match.inn.bowl].toUpperCase())}: AIM YOUR ${escapeHtml(DNAME(del).toUpperCase())}!<small>Tap when the red marker is inside the yellow zone on the pitch</small>`;
-    const zone = $('#aim'); let done = false;
-    const fin = async () => {
-      if (done) return; done = true; zone.removeEventListener('pointerdown', fin);
+    const zone = $('#aim'), LIMIT = 8000; let done = false, lastSec = 9;   // v2.3: 8 seconds (was 5), with a TIME LEFT bar
+    const bar = $('#aimBar i'), lbl = $('#aimBarTxt'); bar.style.width = '100%'; $('#aimBar').classList.remove('hurry');
+    (function tick() { if (done) return; const left = Math.max(0, LIMIT - (performance.now() - aimS.t0)), sec = Math.ceil(left / 1000);
+      bar.style.width = (left / LIMIT * 100) + '%'; lbl.textContent = `TIME LEFT ${sec}s`;
+      if (sec !== lastSec) { lastSec = sec; if (sec <= 3 && sec > 0) { sfx.tick(sec === 1); $('#aimBar').classList.add('hurry'); if (navigator.vibrate) navigator.vibrate(25); } }
+      if (left <= 0) fin(true); else requestAnimationFrame(tick); })();
+    const fin = async (timedOut = false) => {
+      if (done) return; done = true; zone.removeEventListener('pointerdown', onTap);
       const u = aimU(performance.now() - aimS.t0); aimS.stopped = u; const [a, c] = aimS.band, mid = (a + c) / 2, half = (c - a) / 2, d = Math.abs(u - mid);
-      if (d <= half * 0.45) { aimMul = 0.75; aimGrade = 'ON THE SPOT!'; sfx.slam(); } else if (d <= half) { aimMul = 0.9; aimGrade = 'GOOD AREA'; sfx.pop(); } else { aimMul = 1.3; aimGrade = 'LOOSE BALL!'; sfx.groan(); }
+      if (timedOut === true) { aimMul = 1.3; aimGrade = 'TIME UP! LOOSE BALL'; }
+      else if (d <= half * 0.45) { aimMul = 0.75; aimGrade = 'ON THE SPOT!'; sfx.slam(); } else if (d <= half) { aimMul = 0.9; aimGrade = 'GOOD AREA'; sfx.pop(); } else { aimMul = 1.3; aimGrade = 'LOOSE BALL!'; sfx.groan(); }
+      sfx.timeUp(); if (navigator.vibrate) navigator.vibrate([60, 40, 60]);   // sharp signal: bowler is done, batter takes the phone
       $('#aimTxt').innerHTML = `${aimGrade}<small>${aimMul < 1 ? 'Harder to time for the batter' : 'Easier to time for the batter'}</small>`;
       await wait(1100); aimS = null; show('#aim', false); res();
     };
-    zone.addEventListener('pointerdown', fin); setTimeout(fin, 5000);
+    const onTap = () => fin(false); zone.addEventListener('pointerdown', onTap);
   });
 }
 function passPhone(name) {
@@ -355,15 +365,17 @@ function finishDelivery(dt) {
   const r = match.ball(faces.bat, faces.bowl, timing, anim.side ?? 0); r.dt = dt;
   const contact = timing === 'Perfect' || timing === 'Good' || (r.runs > 0 && !r.out);
   if (contact) sfx.bat(timing === 'Perfect'); else if (r.how === 'bowled' || r.how === 'lbw') sfx.stumps(); else sfx.whoosh();
-  ch.lastBall = { del: anim.del, D: anim.D, r };
+  const dAnim = { ...anim, done: true, tapped: anim.tapped ?? 0 }, swing = anim.tapAt ? anim.tapAt - 180 : null;
+  ch.lastBall = { del: anim.del, D: anim.D, r, dAnim };
   const slow = timing === 'Perfect' && r.runs >= 4;
   const disp = r.extra ? { ...r, runs: 0 } : r.chance ? { ...r, runs: 2, cell: 'A' } : r;
   anim = { type: 'shot', r: disp, t0: performance.now(), D: r.chance ? 1900 : (r.runs >= 4 ? 1400 : 1000) * (slow ? 1.6 : 1), slow };
-  ch.lastBall.disp = disp; ch.lastBall.shotD = anim.D;
+  if (swing) anim.swing = Math.max(swing, anim.t0 - 400);
+  ch.lastBall.disp = disp; ch.lastBall.shotD = anim.D; ch.lastBall.sAnim = { ...anim };
   show('#tapzone', false);
   if (slow) { $('#perfectTag').textContent = 'PERFECT TIMING!'; show('#perfectTag'); flash(); }
   if (r.how === 'bowled' || r.how === 'lbw') { if (ar) ar.hideBatStumps = true; }
-  if (r.chance) { catchGame(r).then(caught => { match.settleCatch(r, caught); ch.lastBall.disp = { ...r }; commitShow(r, 300); }); return; }
+  if (r.chance) { catchGame(r).then(caught => { match.settleCatch(r, caught); ch.lastBall.disp = { ...r }; ch.lastBall.sAnim.r = { ...r }; commitShow(r, 300); }); return; }
   commitShow(r, anim.D * 0.85);
 }
 function commitShow(r, delay) {
@@ -515,15 +527,27 @@ function scoreChallenge() {
   $('#sCond').textContent = `LEVEL ${match.over + 1} · ${match.fielders} FIELDERS${ch.streak >= 2 ? ` · STREAK ${ch.streak}` : ''}`;
 }
 // ---------- challenge end: instant replay, best score, share ----------
-async function replay(slowK = 1.6) {
-  const L = ch.lastBall; if (!L) return;
-  phase = 'replay'; hideAll(); show('#replayTag'); showField = true; if (ar) ar.hideBatStumps = false;
-  const D = L.D * slowK, t0 = performance.now() + 900; dadiAt = 0;
-  anim = { type: 'delivery', del: L.del, shot: L.r.shot, D, t0, runStart: performance.now(), arrive: t0 + D, done: true, tapAt: t0 + D - 60 }; setTimeout(() => sfx.whoosh(), 900);
-  await wait(900 + D);
-  const r = L.r; anim = { type: 'shot', r: L.disp || r, t0: performance.now(), D: (L.shotD || 1200) * slowK, slow: false };
-  if (r.how === 'bowled' || r.how === 'lbw') { if (ar) ar.hideBatStumps = true; sfx.stumps(); } else if (r.how === 'window') sfx.glass(); else sfx.bat(false);
-  dadiAt = r.out ? performance.now() + 1000 : 0; await wait((L.shotD || 1200) * slowK + 500); show('#replayTag', false);
+async function replay(slowK = 2.5) {
+  const L = ch.lastBall; if (!L || !L.dAnim || !L.sAnim) return;
+  phase = 'replay'; hideAll(); showField = true; if (ar) ar.hideBatStumps = false;
+  const dA = L.dAnim, sA = L.sAnim, S = (dA.runStart ?? dA.t0 - 800) - 200, E = sA.t0 + sA.D + 600, shotAt = sA.t0;
+  const r = L.r, wickets = r.how === 'bowled' || r.how === 'lbw';
+  const setAt = t => { anim = t < shotAt ? dA : sA; if (ar) ar.hideBatStumps = wickets && t >= shotAt; dadiAt = r.out ? shotAt + 900 : 0; };
+  const run = (from, to, k, ms) => new Promise(res => {
+    vclock = { t0: from, r0: performance.now(), k }; let lastT = from;
+    (function loop() { const t = tNow(), past = k > 0 ? t >= to : t <= to;
+      if (k > 0) { if (lastT < dA.t0 && t >= dA.t0) sfx.whoosh(); if (lastT < shotAt && t >= shotAt) { if (wickets) sfx.stumps(); else if (r.how === 'window') sfx.glass(); else if (r.runs > 0 || r.caughtTry) sfx.bat(r.timing === 'Perfect'); } }
+      lastT = t; setAt(past ? to : t);
+      if (past) { res(); return; } requestAnimationFrame(loop); })();
+  });
+  // 1) quick rewind, back to the run-up
+  $('#replayTag').innerHTML = '<i></i>◀◀ REWIND'; show('#replayTag,#rewindFx'); sfx.rewind(0.9);
+  await run(E, S, -(E - S) / 900, 900);
+  show('#rewindFx', false); await wait(250);
+  // 2) the whole ball again, slowly: run-up, release, shot, fielders, celebration
+  $('#replayTag').innerHTML = ar ? '<i></i>SLOW-MO · WALK AROUND THE TABLE' : '<i></i>SLOW-MO REPLAY';
+  await run(S, E, 1 / slowK, 0);
+  vclock = null; await wait(300); show('#replayTag', false);
 }
 async function challengeEnd() {
   await replay();
@@ -582,7 +606,7 @@ function draw2d() {
   g.fillStyle = '#5DB33B'; g.beginPath(); g.arc(cx, cy + 0.12 * sc, 0.5 * sc, 0, 7); g.fill();
   const L = F2.len / 2, w = 0.035, q = [[-L, -w, 0], [-L, w, 0], [L, w, 0], [L, -w, 0]].map(pr);
   g.fillStyle = '#dec480'; g.strokeStyle = '#2B2B2B'; g.lineWidth = 3; g.beginPath(); q.forEach((p, i) => i ? g.lineTo(...p) : g.moveTo(...p)); g.closePath(); g.fill(); g.stroke();
-  const now = performance.now(), fallen = anim && anim.type === 'shot' && (anim.r.how === 'bowled' || anim.r.how === 'lbw') ? Math.min(1, (now - anim.t0) / 600) : 0;
+  const now = tNow(), fallen = anim && anim.type === 'shot' && (anim.r.how === 'bowled' || anim.r.how === 'lbw') ? Math.min(1, (now - anim.t0) / 600) : 0;
   g.fillStyle = '#F7C51E'; for (const e of [-1, 1]) for (const k of [-0.009, 0, 0.009]) { const [x, y] = pr([e * (L - 0.006), k, 0]);
     if (e < 0 && fallen) { g.save(); g.translate(x, y); g.rotate(fallen * (1.2 + k * 40)); g.fillRect(-2, -14, 4, 14); g.restore(); } else g.fillRect(x - 2, y - 14, 4, 14); }
   const ps = pstate();
